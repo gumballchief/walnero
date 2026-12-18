@@ -174,8 +174,10 @@ final class WalletFlowTests: XCTestCase {
             row.tap()
             XCTAssertTrue(app.webViews.staticTexts["You hold"].waitForExistence(timeout: 20), "the \(name) screen didn't open")
             app.webViews.buttons["Receive"].tap()
+            // The address shows as bold first 6, plain middle, bold last 6, so the page reads it as three pieces. For Solana
+            // (no prefix) look for the middle piece: 20 to 32 of its letters.
             let shown = prefix.isEmpty
-                ? app.webViews.staticTexts.matching(NSPredicate(format: "label MATCHES '[1-9A-HJ-NP-Za-km-z]{32,44}'")).firstMatch
+                ? app.webViews.staticTexts.matching(NSPredicate(format: "label MATCHES '[1-9A-HJ-NP-Za-km-z]{20,44}'")).firstMatch
                 : app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
             XCTAssertTrue(shown.waitForExistence(timeout: 60), "no \(name) address to receive on")
             sleep(1)
