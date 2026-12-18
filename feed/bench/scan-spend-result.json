@@ -1,0 +1,42 @@
+{
+  "fastScanSeconds": 135.3,
+  "fastBeforeSync": {
+    "balance": "8969540000",
+    "unlocked": "8969540000",
+    "txs": [
+      "845d79bc9c156667b9729939c1fc41925c500aa6219ae0f684222b04d8cc6745",
+      "f3a8755cfc71c1091e0101972b1fa374b7719aba29317f031db2b76247d26d9c"
+    ]
+  },
+  "fastSyncSeconds": 0.2,
+  "fast": {
+    "balance": "8969540000",
+    "unlocked": "8969540000",
+    "txs": [
+      "845d79bc9c156667b9729939c1fc41925c500aa6219ae0f684222b04d8cc6745",
+      "f3a8755cfc71c1091e0101972b1fa374b7719aba29317f031db2b76247d26d9c"
+    ]
+  },
+  "normalSeconds": 152.7,
+  "normal": {
+    "balance": "8969540000",
+    "unlocked": "8969540000",
+    "txs": [
+      "845d79bc9c156667b9729939c1fc41925c500aa6219ae0f684222b04d8cc6745",
+      "f3a8755cfc71c1091e0101972b1fa374b7719aba29317f031db2b76247d26d9c"
+    ]
+  },
+  "balanceMatches": true,
+  "txsMatch": true,
+  "neverShowsSpentMoney": true,
+  "outOfOrder": {
+    "result": "refused",
+    "message": "The wallet has already seen 1 or more recent transactions than the scanned tx",
+    "balance": "8969540000",
+    "unlocked": "8969540000",
+    "txs": [
+      "845d79bc9c156667b9729939c1fc41925c500aa6219ae0f684222b04d8cc6745"
+    ]
+  },
+  "fastCanSpendChange": "30500000"
+}

@@ -72,9 +72,12 @@ try {
   await page.getByTestId('restore-switch').click();
   await page.getByTestId('restore-address').fill(A.address);
   await page.getByTestId('restore-view').fill(A.view);
-  await page.getByTestId('restore-password').fill(PASS);
   await page.getByTestId('restore-height').fill(START);
   await shot('1-restore-keys');
+  await page.getByTestId('restore-next').click();
+  await page.getByTestId('password').fill(PASS);
+  await page.getByTestId('password-next').click();
+  await page.getByTestId('password2').fill(PASS);
   await page.getByTestId('restore-go').click();
   check(await waitSynced(), 'view-only wallet from keys reaches Up to date');
   check(await isVisible('view-only'), 'Home shows View only');

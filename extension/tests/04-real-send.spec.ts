@@ -13,8 +13,11 @@ const AMOUNT = '0.001';
 test('send real test coins and find them on the explorer', async ({ popup }) => {
   await popup.getByTestId('restore').click();
   await popup.getByTestId('restore-seed').fill(wallet.seed);
-  await popup.getByTestId('restore-password').fill('test-network-password');
   await popup.getByTestId('restore-height').fill(String(BEFORE_FAUCET));
+  await popup.getByTestId('restore-next').click();
+  await popup.getByTestId('password').fill('test-network-password');
+  await popup.getByTestId('password-next').click();
+  await popup.getByTestId('password2').fill('test-network-password');
   await popup.getByTestId('restore-go').click();
   await expect(popup.getByTestId('sync-label')).toHaveText('Up to date', { timeout: 300_000 });
 

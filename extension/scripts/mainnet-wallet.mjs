@@ -1,4 +1,4 @@
-// The real-Monero test wallet. Lives outside the repo, in ~/.walnero, so it can never be committed.
+// The real-Monero test wallet. Lives outside every repo, in ~/.walnero (the home folder's .gitignore ignores everything).
 //   node scripts/mainnet-wallet.mjs setup   makes the wallet once and prints the address to fund
 //   node scripts/mainnet-wallet.mjs check   opens it like a person would after time away, and reports what it shows and how fast
 // Needs `npm run build:mainnet-test` and the real-Monero feed on port 8797. Never sends money: that's only ever done by hand.

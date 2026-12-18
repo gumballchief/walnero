@@ -30,8 +30,11 @@ test('names tab, then send to a saved name with the full motion', async () => {
 
   await popup.getByTestId('restore').click();
   await popup.getByTestId('restore-seed').fill(wallet.seed);
-  await popup.getByTestId('restore-password').fill(PASSWORD);
   await popup.getByTestId('restore-height').fill(String(BEFORE_FAUCET));
+  await popup.getByTestId('restore-next').click();
+  await popup.getByTestId('password').fill(PASSWORD);
+  await popup.getByTestId('password-next').click();
+  await popup.getByTestId('password2').fill(PASSWORD);
   await popup.getByTestId('restore-go').click();
   await expect(popup.getByTestId('sync-label')).toHaveText('Up to date', { timeout: 420_000 });
   const before = await popup.evaluate(() => (window as any).walnero.call('home'));

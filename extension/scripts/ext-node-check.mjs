@@ -16,6 +16,7 @@ try {
   await page.goto(`chrome-extension://${id}/popup.html`);
   await page.getByTestId('create').click();
   await page.getByTestId('password').fill('ext-node-pass-1');
+  await page.getByTestId('password-next').click();
   await page.getByTestId('password2').fill('ext-node-pass-1');
   await page.getByTestId('password-go').click();
   await page.getByTestId('seed').waitFor({ timeout: 120000 });

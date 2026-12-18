@@ -15,7 +15,7 @@ export const MAINNET = !TEST;
 export const NETWORK_NAME = (TEST ? 'stagenet' : 'mainnet') as 'stagenet' | 'mainnet';
 export const NETWORK = {
   nodes: TEST ? ['https://stagenet.xmr.kernal.eu:38089'] : SERVERS.mainnet.nodes.filter((node) => !NO_CORS.has(node)),
-  // Set when the app is built (WALNERO_FEED / WALNERO_FEED_TEST); otherwise the network's default feed.
+  // Walnero's own feed server unless a build sets another (WALNERO_FEED / WALNERO_FEED_TEST).
   feed: ((TEST ? import.meta.env.VITE_FEED_STAGENET : import.meta.env.VITE_FEED_MAINNET) as string) || SERVERS[NETWORK_NAME].feed,
 };
 export const NETWORK_WORDS = TEST ? 'test network' : 'Monero';

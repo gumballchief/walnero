@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTTPS everywhere. The only plain-HTTP exception is the free test network's public nodes (no real money on them). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">node.monerodevs.org</domain>
+        <domain includeSubdomains="false">node2.monerodevs.org</domain>
+        <domain includeSubdomains="false">node3.monerodevs.org</domain>
+    </domain-config>
+</network-security-config>

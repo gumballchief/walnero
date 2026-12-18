@@ -6,11 +6,17 @@
 // saved balance can be read, then the engine opens and the wallet catches up behind the screen that's already showing.
 import { deriveKey, kvGet, kvSet, PBKDF2_ITERATIONS, seal, sealJson, unseal, unsealJson, type Sealed } from '@/wallet/vault';
 import { findSpends, makeTable, planChunks, readManifest, scanChunks, setFeedForTest, type Hit, type Manifest, type ScanKeys } from '@/wallet/scan-pool';
-import { chainOutputs, compareWithChain, FeedRejected, pickSpots, rebuildBlock } from '@/wallet/feed-check';
+import { chainOutputs, compareWithChain, FeedRejected, pickSpots, rebuildBlock, recountLegacyBlocks } from '@/wallet/feed-check';
 import { MAINNET, NETWORK, NETWORK_NAME, NETWORK_WORDS } from '@/wallet/network';
 import { cleanPhrase, isPhrase, moneroSpendKey, newPhrase, phraseWordCount, rootKey } from '@/wallet/phrase';
-import { BLANK_BTC, BtcAccount, accountKey, broadcast, btcFees, btcHistory, btcNet, checkAddress, fromBtc, planPayment, receiveAddress, signPayment, spendable, syncBtc, toBtc, type BtcPlan, type BtcState } from '@/wallet/btc';
-import { resolveAlias, type AliasCoin } from '@/wallet/openalias';
+import { decodePolyseed, POLYSEED_WORDS, polyseedBirthday, polyseedFullPhrase, polyseedSpendKey } from '@/wallet/polyseed';
+import { allAssets, afterSend, assetById, customId, listNfts, lookupToken as lookupTokenMeta, setCustomAssets, type CustomToken, chainName, estimate as estimateAsset, estimateMove, quantumState, explorerFor, fees as assetFees, openChains, receive as assetReceive, saveable, sendPlan, syncChain, validAddress as validAssetAddress, view as assetView, type AssetDef, type ChainKey, type Chains, type Plan, NETS } from '@/wallet/assets';
+import { dappHost, type SiteGrant } from '@/dapp/host';
+import { isCurrency } from '@/wallet/fiat';
+import { lookAlike, type KnownAddress } from '@/wallet/lookalike';
+import { diffNotes, DEFAULT_NOTIFY_PREFS, type Note, type Snapshot as NoteSnapshot } from '@/wallet/notify';
+import { looksLikeAlias, resolveAlias, type AliasCoin } from '@/wallet/openalias';
+import { backgroundCatchup } from '@/wallet/catchup';
 
 // The engine is 3 MB of code, so it only loads when something needs it. Background scanning never does.
 let enginePromise: Promise<any> | null = null;
@@ -31,9 +37,12 @@ const netType = (lib: any) => (MAINNET ? lib.MoneroNetworkType.MAINNET : lib.Mon
 // node: 'auto' (the fastest healthy built-in node) or the address of the one the user picked. customNodes: nodes the user
 // added, like Cake Wallet's "+", with an optional Trusted flag meant only for a node they run themselves.
 interface CustomNode { url: string; label: string; trusted: boolean }
-// btc: Bitcoin shown as a token (Manage tokens). Only 12-word wallets have it.
-interface Prefs { autoLock: number; fastOpen: boolean; hidden: boolean; timings: boolean; prices: boolean; btc: boolean; node: string; customNodes: CustomNode[] }
-const DEFAULT_PREFS: Prefs = { autoLock: 15, fastOpen: true, hidden: false, timings: false, prices: true, btc: true, node: 'auto', customNodes: [] };
+// tokens: which other coins show (Manage tokens), by id. Not set: a chain's own coin shows, a token like USDC shows once it
+// has a balance. Only 12-word wallets have them. btc: the switch from 0.9, before there were other coins.
+// customTokens: tokens added by contract address (shared by every wallet on this device, like saved names).
+interface NotifyPrefs { received: boolean; sent: boolean; failed: boolean; nfts: boolean; system: boolean }
+interface Prefs { notify: NotifyPrefs; currency: string; sites: Record<string, SiteGrant>; autoLock: number; fastOpen: boolean; hidden: boolean; timings: boolean; prices: boolean; btc: boolean; tokens: Record<string, boolean>; customTokens: CustomToken[]; node: string; customNodes: CustomNode[] }
+const DEFAULT_PREFS: Prefs = { notify: { received: true, sent: true, failed: true, nfts: true, system: true }, currency: 'USD', sites: {}, autoLock: 15, fastOpen: true, hidden: false, timings: false, prices: true, btc: true, tokens: {}, customTokens: [], node: 'auto', customNodes: [] };
 const AUTO_LOCK_CHOICES = [1, 5, 15, 60];
 let prefs: Prefs = { ...DEFAULT_PREFS };
 // --- Wallets ---
@@ -55,7 +64,31 @@ async function readRegistry(): Promise<WalletRegistry> {
 }
 const writeRegistry = (registry: WalletRegistry) => kvSet('wallets', registry);
 
-const prefsLoaded = kvGet<Prefs>('prefs').then((saved) => { if (saved) prefs = { ...DEFAULT_PREFS, ...saved }; }).catch(() => {});
+// --- Duress password ---
+// A second password that opens a decoy wallet instead, for when someone forces you to unlock (like Unstoppable's Duress Mode).
+// The decoy is a real wallet with its own 12 words, kept apart from every other: its words and data are sealed with a key from
+// the duress password, never the real one, so nothing it can open leads to the real wallets. It isn't in the wallet list;
+// 'duress' holds what's needed to open it (salt, and its address for Settings). While it's open, everything the screens can
+// ask for (wallets, words, keys, saved names, notifications, connected sites) comes from the decoy alone, and Settings
+// doesn't offer the duress password at all. The real wallets' storage is never written to.
+const DECOY = 'decoy';
+interface DuressRecord { salt: Uint8Array<ArrayBuffer>; iterations: number; address: string; label: string; created: number }
+// Whether the last unlock was the duress password. Kept after locking too, so the lock screen shows nothing more.
+let decoy = false;
+const DECOY_STORE = ['vault', 'data', 'snap', 'scan-keys', 'scan-state', 'btc', 'chains', 'names'];
+const decoyEntry = (d: DuressRecord): WalletEntry => ({ id: DECOY, label: d.label, address: d.address, created: d.created });
+// The duress password's key, checked against the decoy's own vault.
+async function duressKey(password: string): Promise<CryptoKey> {
+  const d = await kvGet<DuressRecord>('duress');
+  if (!d) throw new Error('Wrong password');
+  const key = await deriveKey(password, d.salt, d.iterations);
+  try { await secretOf(key, DECOY); } catch { throw new Error('Wrong password'); }
+  return key;
+}
+// Whichever password opened Walnero: the real one, or the duress one while the decoy is open.
+const sessionKey = (password: string) => (decoy ? duressKey(password) : passwordKey(password));
+
+const prefsLoaded = kvGet<Prefs>('prefs').then((saved) => { if (saved) prefs = { ...DEFAULT_PREFS, ...saved }; setCustomAssets(prefs.customTokens); }).catch(() => {});
 const SAVE_EVERY_MS = 5 * 60 * 1000;
 const REFRESH_EVERY_MS = 15 * 1000;
 const SYNC_EVERY_MS = 20 * 1000;
@@ -72,8 +105,10 @@ interface VaultRecord { salt: Uint8Array<ArrayBuffer>; iterations: number; seale
 // words are worked out from it (see wallet/phrase.ts) and kept alongside. A view-only wallet has neither, only its address and
 // private view key: it sees payments coming in and can't spend. (A wallet imported with its spend key is kept as its 25 words,
 // since those words are that key written out.)
-interface Secret { seed: string; restoreHeight: number; walletPassword: string; mnemonic?: string; address?: string; viewKey?: string }
-type SecretFrom = Pick<Secret, 'seed' | 'mnemonic' | 'address' | 'viewKey'>;
+// fresh: the 12 words were made on this device, so no other wallet has used their addresses (a quicker first scan).
+// polyseed: the 16 words a wallet was restored from (Cake Wallet and Feather make these); seed holds the same wallet as 25 words.
+interface Secret { seed: string; restoreHeight: number; walletPassword: string; mnemonic?: string; polyseed?: string; address?: string; viewKey?: string; fresh?: boolean }
+type SecretFrom = Pick<Secret, 'seed' | 'mnemonic' | 'polyseed' | 'address' | 'viewKey' | 'fresh'>;
 // For the transaction screen: fee (sends only), block height, where a send went (known only when it was made on this device),
 // and which of this wallet's addresses a payment came in on.
 interface Tx { hash: string; incoming: boolean; amount: string; confirmations: number; confirmed: boolean; time: number; fee?: string; height?: number; to?: string[]; on?: string }
@@ -113,8 +148,9 @@ interface Session {
   sendPaused: number; // When Send opened and background refreshes stopped, or 0.
   // Bitcoin from the same 12 words: the account's public key (lists addresses, can't spend), what was last read, and a payment
   // waiting for its review to be confirmed. Spending re-opens the words from the vault just for the signature.
-  btc: { acct: BtcAccount; state: BtcState; syncing: Promise<void> | null; scanned: boolean; error: string } | null;
-  btcPending: { plan: BtcPlan; review: string } | null;
+  chains: Chains | null;
+  assetPending: { plan: Plan; review: string } | null;
+  nftCache?: { at: number; list: unknown[] };
   spendCheck?: { before: Set<number>; to: number; manifest: Manifest; result?: { coins: number; leads: number; found: number } };
   syncTimer?: ReturnType<typeof setTimeout>;
 }
@@ -168,7 +204,32 @@ async function switchNode(s: Session, url: string) {
 
 async function nodeHeight(node: string): Promise<number> {
   const info = await (await fetch(`${node}/get_info`, { signal: AbortSignal.timeout(8000) })).json();
+  if (!Number.isSafeInteger(info?.height) || info.height < 1) throw new Error(`${hostOf(node)} gave a block height that doesn't make sense`);
   return info.height;
+}
+
+// A start block typed by hand: a whole number, and not past the chain's tip (a typo there would skip the wallet's history).
+async function startBlock(value: unknown): Promise<number> {
+  const height = Math.max(0, Math.floor(Number(value) || 0));
+  if (height === 0) return 0;
+  const tip = await nodeHeight(await pickNode());
+  if (height > tip + 10) throw new Error(`Block ${height.toLocaleString('en-US')} hasn't happened yet. The chain is at ${tip.toLocaleString('en-US')}.`);
+  return height;
+}
+
+// The block to start scanning from for a wallet made at a given time, worked out from the chain's tip and Monero's two-minute
+// blocks. It reaches back a further 2% and a day, since starting a little early only costs a few extra weeks of scanning and
+// starting late would miss coins.
+async function blockAtTime(unix: number): Promise<number> {
+  const tip = await nodeHeight(await pickNode());
+  const elapsed = Math.max(0, Date.now() / 1000 - unix);
+  return Math.max(0, Math.floor(tip - (elapsed / 120) * 1.02 - 720));
+}
+
+// A typed start block wins; otherwise 16 words carry the month the wallet was made; otherwise the scan starts at the beginning.
+async function startFor(restoreHeight: unknown, birthday?: number): Promise<number> {
+  if (Number(restoreHeight) > 0) return startBlock(restoreHeight);
+  return birthday ? blockAtTime(birthday) : 0;
 }
 
 // A block's transaction hashes, miner transaction first, the same order the feed uses. Public servers drop connections when
@@ -305,16 +366,19 @@ async function imagePrefixes(s: Session): Promise<number[]> {
   return list;
 }
 
-let backgroundScan: AbortController | null = null;
-let backgroundThreads = 0;
-let backgroundDone: Promise<unknown> = Promise.resolve();
 const allThreads = () => Math.max(2, Math.min(16, (navigator.hardwareConcurrency || 4) - 1));
 
-// A quiet scan makes way, because someone is waiting now. One already running flat out just gets to finish.
-async function backgroundOutOfTheWay() {
-  if (backgroundScan && backgroundThreads < allThreads()) backgroundScan.abort();
-  await backgroundDone;
-}
+// The closed wallet's background scan (wallet/catchup.ts): one scan at a time, and a quiet one makes way for an unlock.
+const background = backgroundCatchup({
+  isOpen: () => session !== null,
+  allThreads,
+  quietThreads: BACKGROUND_THREADS,
+  loadScanner: () => loadScanner(),
+  readManifest,
+  advance: (scanner, manifest, threads, signal) => advance(scanner, manifest, threads, () => {}, signal),
+  isRejection: (error): error is Error => error instanceof FeedRejected,
+});
+const backgroundOutOfTheWay = () => background.outOfTheWay();
 
 // Runs through the feed from the cursor. Nothing it found counts until the chain agrees, and the checks run alongside the scan
 // so they add no wait. The newest blocks stay unchecked and uncounted here, because wallet2 reads those itself.
@@ -341,6 +405,7 @@ async function advance(scanner: { view: Uint8Array; table: Uint8Array; state: Sc
 
   const { value, failed } = await checks;
   if (!value) throw new Error(`Couldn't check the feed against the chain: ${String((failed as any)?.message ?? failed)}`);
+  await recountLegacyBlocks(NODES, result.outs, value.outs, first, trustedTo);
   const confirmedTo = compareWithChain(result.outs, value.outs, first, trustedTo, result.spots, value.rebuilt);
 
   const known = new Set(state.hits.map((h) => `${h.height}:${h.tx}:${h.kind}`));
@@ -565,7 +630,7 @@ async function boot(s: Session) {
   s.wallet = wallet;
   rememberAddress(s).catch(() => {});
   if (prefs.customNodes.some((n) => n.url === s.node && n.trusted)) await wallet.setDaemonConnection(s.node, true).catch(() => {});
-  s.secret = { ...s.secret, seed: '', mnemonic: '' };
+  s.secret = { ...s.secret, seed: '', mnemonic: '', viewKey: '' };
   s.times.engineOpen = Date.now();
 
   await wallet.addListener(new (class extends lib.MoneroWalletListener {
@@ -647,9 +712,10 @@ async function spendsOfNewCoins(s: Session) {
 function begin(key: CryptoKey, secret: Secret, snap: Snapshot, id = activeId) {
   let markReady = () => {};
   const ready = new Promise<void>((resolve) => { markReady = resolve; });
-  const s: Session = { id, viewOnly: !secret.seed && Boolean(secret.viewKey), phrase: Boolean(secret.mnemonic), pendingReview: '', key, secret, wallet: null, node: '', pending: null, saved: Date.now(), syncing: false, refreshing: false, snap, phase: 'opening', checked: { blocks: 0, done: 0, total: 0 }, ready, markReady, times: {}, scan: null, fellBack: '', firstOpen: false, feedRejected: false, full: null, sendPaused: 0, btc: null, btcPending: null };
+  const s: Session = { id, viewOnly: !secret.seed && Boolean(secret.viewKey), phrase: Boolean(secret.mnemonic), pendingReview: '', key, secret, wallet: null, node: '', pending: null, saved: Date.now(), syncing: false, refreshing: false, snap, phase: 'opening', checked: { blocks: 0, done: 0, total: 0 }, ready, markReady, times: {}, scan: null, fellBack: '', firstOpen: false, feedRejected: false, full: null, sendPaused: 0, chains: null, assetPending: null };
   session = s;
-  if (secret.mnemonic && !s.viewOnly) startBtc(s, secret.mnemonic).catch((error) => console.warn('bitcoin not started', error));
+  lastWalletId = s.id;
+  if (secret.mnemonic && !s.viewOnly) startChains(s, secret.mnemonic, Boolean(secret.fresh)).catch((error) => console.warn('other coins not started', error));
   boot(s).catch((error) => {
     console.warn('boot failed', error);
     s.fellBack = String(error?.message ?? error);
@@ -660,7 +726,7 @@ function begin(key: CryptoKey, secret: Secret, snap: Snapshot, id = activeId) {
 // What a wallet can be made from: its 25 words, or its keys like Cake Wallet's "Restore from keys". Address and view key give a
 // view-only wallet. Adding the spend key gives the whole wallet, which is kept as its 25 words (the same key, written out).
 interface Source { seed?: string; address?: string; viewKey?: string; spendKey?: string }
-async function walletSource({ seed, address, viewKey, spendKey }: Source): Promise<{ from: SecretFrom; address: string; viewOnly: boolean }> {
+async function walletSource({ seed, address, viewKey, spendKey }: Source): Promise<{ from: SecretFrom; address: string; viewOnly: boolean; birthday?: number }> {
   const lib = await engine();
   if (seed?.trim()) {
     const words = cleanPhrase(seed);
@@ -669,7 +735,13 @@ async function walletSource({ seed, address, viewKey, spendKey }: Source): Promi
       if (!isPhrase(words)) throw new Error("Those words don't check out. Look for a typo or a word in the wrong place.");
       return { ...(await fromPhrase(words)), viewOnly: false };
     }
-    if (count !== 25) throw new Error(`That's ${count} words. Recovery words are 12 or 25 words.`);
+    if (count === POLYSEED_WORDS) {
+      const poly = decodePolyseed(words);
+      let keys;
+      try { keys = await lib.createWalletKeys({ networkType: netType(lib), privateSpendKey: polyseedSpendKey(poly), proxyToWorker: true }); } catch { throw new Error("Those 16 words didn't open a wallet. Check them against your backup."); }
+      try { return { from: { seed: await keys.getSeed(), polyseed: polyseedFullPhrase(words) }, address: await keys.getPrimaryAddress(), viewOnly: false, birthday: polyseedBirthday(poly) }; } finally { await keys.close().catch(() => {}); }
+    }
+    if (count !== 25) throw new Error(`That's ${count} words. Recovery words are 12, 16 or 25 words.`);
     let keys;
     try { keys = await lib.createWalletKeys({ networkType: netType(lib), seed: words, proxyToWorker: true }); } catch { throw new Error("Those words aren't a valid Monero seed"); }
     try { return { from: { seed: words }, address: await keys.getPrimaryAddress(), viewOnly: false }; } finally { await keys.close().catch(() => {}); }
@@ -748,6 +820,8 @@ async function rememberAddress(s: Session) {
 // Saves everything and closes the open wallet (Lock, and the first half of switching wallets).
 async function closeSession(s: Session) {
   if (session === s) session = null;
+  s.secret = { ...s.secret, seed: '', mnemonic: '', viewKey: '' };
+  s.pending = null; s.pendingReview = ''; s.assetPending = null;
   clearTimeout(s.syncTimer);
   await saveSnap(s).catch(() => {});
   if (s.wallet) {
@@ -780,48 +854,55 @@ async function openWallet(s: Session, id: string, secret: Secret, registry: Wall
 }
 const SWITCHERS = new Set(['addWallet', 'switchWallet', 'removeWallet']);
 
-// --- Bitcoin ------------------------------------------------------------------------------------------------------------
+// --- Other coins: Bitcoin, Litecoin, Ethereum, Solana and their tokens (wallet/assets.ts) -----------------------------------
 
-const BTC_NET = btcNet(MAINNET);
-const BTC_REFRESH_MS = 60 * 1000;
-const BTC_SPEEDS = { slow: 'About an hour', normal: 'About 30 minutes', fast: 'About 10 minutes' } as const;
+const CHAINS_REFRESH_MS = 60 * 1000;
 
-// Works out the account's public key from the words (a moment's work, off the unlock path), shows the last saved Bitcoin
-// numbers straight away, then reads fresh ones.
-async function startBtc(s: Session, phrase: string) {
-  const xpub = accountKey(await rootKey(phrase), BTC_NET);
+// Whether a token shows on Home. Set in Manage tokens; otherwise a chain's own coin shows, and a token once it holds some.
+// On unless switched off in Manage tokens (like Phantom's token list).
+function enabled(def: AssetDef): boolean {
+  const set = prefs.tokens?.[def.id];
+  if (set === false) return false;
+  if (def.id === 'btc' && prefs.btc === false && set !== true) return false;
+  return true;
+}
+// On Home: a chain's own coin and tokens someone added always; a listed stablecoin once it holds something.
+function shown(def: AssetDef, chains: Chains | null): boolean {
+  if (!enabled(def)) return false;
+  if (def.native || def.custom || prefs.tokens?.[def.id] === true) return true;
+  return Number(assetView(def, chains?.[def.chain]).balance) > 0;
+}
+// Every chain with something switched on keeps being read, so a stablecoin that arrives shows up by itself.
+const liveChains = (chains: Chains) => (Object.keys(chains) as ChainKey[]).filter((k) => allAssets().some((a) => a.chain === k && enabled(a)));
+
+// Works out each coin's public side from the words (off the unlock path), shows the last saved numbers straight away, then
+// reads fresh ones for the coins that are showing.
+async function startChains(s: Session, phrase: string, fresh: boolean) {
+  const sealed = await kvGet<Sealed>(wk('chains', s.id));
+  const saved = sealed ? await unsealJson<Record<string, any>>(s.key, sealed).catch(() => ({})) : {};
+  const chains = await openChains(phrase, saved, fresh);
   if (session !== s) return;
-  const saved = await kvGet<Sealed>(wk('btc', s.id));
-  const state = saved ? await unsealJson<BtcState>(s.key, saved).catch(() => ({ ...BLANK_BTC })) : { ...BLANK_BTC };
-  s.btc = { acct: new BtcAccount(xpub, BTC_NET), state, syncing: null, scanned: false, error: '' };
+  s.chains = chains;
   await prefsLoaded;
-  if (prefs.btc) await syncBitcoin(s);
+  await syncChains(s, liveChains(chains));
 }
 
-// The first read of a session walks the addresses to the gap limit; later ones only look at what can have changed.
-function syncBitcoin(s: Session): Promise<void> {
-  const b = s.btc;
-  if (!b) return Promise.resolve();
-  b.syncing ??= (async () => {
-    try {
-      b.state = await syncBtc(b.acct, b.state, !b.scanned);
-      b.scanned = true;
-      b.error = '';
-      if (session === s) await kvSet(wk('btc', s.id), await sealJson(s.key, b.state));
-    } catch (error: any) {
-      b.error = String(error?.message ?? error);
-    } finally {
-      b.syncing = null;
-    }
-  })();
-  return b.syncing;
+async function syncChains(s: Session, keys: ChainKey[]) {
+  const chains = s.chains;
+  if (!chains) return;
+  await Promise.all(keys.map((k) => (chains[k] ? syncChain(chains[k]!) : Promise.resolve())));
+  // Stablecoins nobody turned on still get checked now and then, so one that arrives shows up by itself.
+  if (session === s) await kvSet(wk('chains', s.id), await sealJson(s.key, saveable(chains)));
 }
 
-function requireBtc(s: Session) {
+function requireAsset(s: Session, id: string) {
   if (s.viewOnly) throw new Error('View-only wallets show Monero only.');
-  if (!s.phrase) throw new Error('Bitcoin comes with a 12-word wallet. This one has 25 Monero words, which hold only Monero.');
-  if (!s.btc) throw new Error('Bitcoin is still starting. Try again in a moment.');
-  return s.btc;
+  if (!s.phrase) throw new Error('Other coins come with a 12-word wallet. This one has 25 Monero words, which hold only Monero.');
+  const def = assetById(String(id ?? ''));
+  if (!def) throw new Error('That coin isn\'t in Walnero');
+  const chain = s.chains?.[def.chain];
+  if (!chain) throw new Error(`${def.name} is still starting. Try again in a moment.`);
+  return { def, chain };
 }
 
 const requireSession = () => {
@@ -847,38 +928,172 @@ const VIEW_ONLY_MESSAGE = "This wallet is view-only. It sees payments coming in 
 interface SavedName { name: string; address: string; added: number; used: number }
 const cleanName = (name: string) => String(name ?? '').trim().replace(/^@+/, '').toLowerCase();
 async function readNames(s: Session): Promise<SavedName[]> {
-  const sealed = await kvGet<Sealed>('names');
+  const sealed = await kvGet<Sealed>(namesKey(s));
   if (!sealed) return [];
   try { return await unsealJson<SavedName[]>(s.key, sealed); } catch { return []; }
 }
-const writeNames = async (s: Session, list: SavedName[]) => kvSet('names', await sealJson(s.key, list));
+// The decoy keeps its own (it can't open the real list, and must never write over it).
+const namesKey = (s: Session) => (s.id === DECOY ? wk('names', DECOY) : 'names');
+const writeNames = async (s: Session, list: SavedName[]) => kvSet(namesKey(s), await sealJson(s.key, list));
 const byRecent = (a: SavedName, b: SavedName) => (b.used || b.added) - (a.used || a.added);
 
+// Token lookups from the last few minutes, so Add uses what Look up just read.
+const recentLookups = new Map<string, { at: number; meta: Awaited<ReturnType<typeof lookupTokenMeta>> }>();
+
+// Connected websites (Ethereum and Solana), answered by src/dapp/host.ts. A site's grant belongs to one wallet.
+let lastWalletId: string | null = null;
+readRegistry().then((r) => { lastWalletId ??= r.active; }).catch(() => {});
+const dapps = dappHost({
+  state: () => (!session ? 'locked' : session.viewOnly || !session.phrase ? 'no-phrase' : 'ready'),
+  // The words come out of the sealed vault only for a signature, the same way payments get them.
+  phrase: async () => (session && !session.viewOnly && session.phrase ? (await secretOf(session.key, session.id)).mnemonic ?? null : null),
+  walletId: () => session?.id ?? lastWalletId,
+  grants: () => prefs.sites ?? {},
+  // Only site requests call this, and each waits for the saved settings first (see methods below), so the list it was given
+  // is current. It is applied at once, with no wait in between, so two site changes at the same moment can't undo each other.
+  saveGrants: async (next) => { prefs = { ...prefs, sites: next }; await kvSet('prefs', prefs); },
+  openApproval: () => { chrome.runtime.sendMessage({ target: 'host', event: 'approve' }).catch(() => {}); },
+  waitUnlocked: async () => { for (let i = 0; i < 360 && !session; i++) await new Promise((r) => setTimeout(r, 500)); return Boolean(session); },
+  nets: { eth: NETS.eth, sol: NETS.sol },
+  ethTokens: () => Object.fromEntries(allAssets().filter((a) => a.chain === 'eth' && a.token).map((a) => [a.token!.toLowerCase(), { symbol: a.ticker, decimals: a.decimals }])),
+  solMints: () => Object.fromEntries(allAssets().filter((a) => a.chain === 'sol' && a.token).map((a) => [a.token!, { symbol: a.ticker, decimals: a.decimals }])),
+});
+
+// Notifications like Phantom's, worked out on this device (src/wallet/notify.ts, the swarm's): money received, payments
+// confirmed or failed, new collectibles. Every 30 seconds while a wallet is open, what Walnero knows now is compared with
+// what it knew; anything new goes to the inbox and, if switched on, to a system notification. No server sees the wallet.
+type InboxNote = Note & { wallet: string; read?: boolean };
+let inbox: InboxNote[] = [];
+const notesLoaded = kvGet<InboxNote[]>('notes').then((saved) => { if (Array.isArray(saved)) inbox = saved; }).catch(() => {});
+const notesSeen = new Set<string>();
+let notePrev: { id: string; snap: NoteSnapshot } | null = null;
+function noteSnapshot(s: Session): NoteSnapshot {
+  const assets: NoteSnapshot['assets'] = [{ id: 'xmr', ticker: 'XMR', name: 'Monero', balance: s.snap.balance }];
+  const txs: NoteSnapshot['txs'] = s.snap.txs.map((t) => ({ asset: 'xmr', hash: t.hash, incoming: t.incoming, amount: t.amount, confirmed: t.confirmed, failed: (t as any).failed, time: t.time }));
+  if (s.chains) for (const def of allAssets()) {
+    const c = s.chains[def.chain];
+    if (!c) continue;
+    const v = assetView(def, c) as any;
+    assets.push({ id: def.id, ticker: def.ticker, name: def.name, balance: String(v.balance ?? '0') });
+    for (const t of v.txs ?? []) txs.push({ asset: def.id, hash: t.hash, incoming: t.incoming, amount: t.amount, confirmed: t.confirmed, failed: t.failed, time: t.time });
+  }
+  const nfts = ((s.nftCache?.list ?? []) as any[]).map((n) => ({ key: `${n.contract}:${n.tokenId}`, name: String(n.name ?? ''), collection: String(n.collection ?? '') }));
+  return { at: Math.floor(Date.now() / 1000), assets, txs, nfts };
+}
+async function checkNotes(s: Session) {
+  await notesLoaded;
+  const snap = noteSnapshot(s);
+  // The first look after opening (or switching wallets) only sets the starting point: nothing already there is news.
+  const prev = notePrev?.id === s.id ? notePrev.snap : null;
+  notePrev = { id: s.id, snap };
+  if (!prev) return;
+  const want = { ...DEFAULT_PREFS.notify, ...prefs.notify };
+  const notes = diffNotes(prev, snap, { ...DEFAULT_NOTIFY_PREFS, ...want, prices: false, hideAmounts: prefs.hidden }, notesSeen);
+  if (!notes.length) return;
+  inbox = [...notes.map((n) => ({ ...n, wallet: s.id })), ...inbox].slice(0, 60);
+  await kvSet('notes', inbox);
+  if (want.system) chrome.runtime.sendMessage({ target: 'host', event: 'notify', notes: notes.map(({ id, kind, title, body }) => ({ id, kind, title, body })) }).catch(() => {});
+}
+setInterval(() => { if (session) checkNotes(session).catch(() => {}); }, 30 * 1000);
+
+// Changes the duress password from inside the decoy: the decoy's words and data are sealed again with the new one, with the
+// same all-or-nothing writes as changing the real password. The real wallets aren't touched.
+async function changeDuress(s: Session, current: string, next: string) {
+  const d = await kvGet<DuressRecord>('duress');
+  if (!d) throw new Error('Your current password is wrong');
+  const oldKey = await deriveKey(current, d.salt, d.iterations);
+  try { await secretOf(oldKey, DECOY); } catch { throw new Error('Your current password is wrong'); }
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const newKey = await deriveKey(next, salt);
+  const plan: { key: string; next: unknown; old: unknown }[] = [];
+  const data = await kvGet<{ keys: Sealed; cache: Sealed }>(wk('data', DECOY));
+  if (data) { try { plan.push({ key: wk('data', DECOY), next: { keys: await seal(newKey, await unseal(oldKey, data.keys)), cache: await seal(newKey, await unseal(oldKey, data.cache)) }, old: data }); } catch { /* unreadable */ } }
+  for (const name of ['snap', 'btc', 'chains', 'names']) {
+    const sealed = await kvGet<Sealed>(wk(name, DECOY));
+    if (sealed) { try { plan.push({ key: wk(name, DECOY), next: await seal(newKey, await unseal(oldKey, sealed)), old: sealed }); } catch { /* unreadable */ } }
+  }
+  const vault = await kvGet<{ sealed: Sealed }>(wk('vault', DECOY));
+  plan.push({ key: wk('vault', DECOY), next: { sealed: await seal(newKey, await unseal(oldKey, vault!.sealed)) }, old: vault });
+  s.key = newKey;
+  const written: typeof plan = [];
+  try {
+    for (const step of plan) { await kvSet(step.key, step.next); written.push(step); }
+    await kvSet('duress', { ...d, salt, iterations: PBKDF2_ITERATIONS });
+  } catch {
+    s.key = oldKey;
+    for (const step of written) await kvSet(step.key, step.old).catch(() => {});
+    throw new Error("The password couldn't be changed. Your old password still works.");
+  }
+  return { ok: true };
+}
+
 const methods: Record<string, (params: any) => Promise<unknown>> = {
+  // Each waits for the saved settings, where the connected sites live, so a site's first request never sees an empty list.
+  ...Object.fromEntries(Object.entries(dapps).map(([name, run]) => [name, async (params: any) => { await prefsLoaded; return (run as (p: any) => Promise<unknown>)(params); }])),
+
+  /** The notification inbox for the open wallet, newest first, and how many are unread. */
+  async notes() {
+    await notesLoaded;
+    const s = requireSession();
+    const list = inbox.filter((n) => n.wallet === s.id);
+    return { list, unread: list.filter((n) => !n.read).length };
+  },
+  async notesRead() {
+    await notesLoaded;
+    const s = requireSession();
+    inbox = inbox.map((n) => (n.wallet === s.id ? { ...n, read: true } : n));
+    await kvSet('notes', inbox);
+    return true;
+  },
   async state() {
     return { exists: Boolean(await kvGet('vault')), unlocked: Boolean(session), network: NETWORK_NAME };
   },
 
   async create({ password }: { password: string }) {
     if (await kvGet('vault')) throw new Error('A wallet already exists');
+    if (typeof password !== 'string' || password.length < 8) throw new Error('Use a password of at least 8 characters');
     const node = await pickNode();
     const restoreHeight = Math.max(0, (await nodeHeight(node)) - 10);
     const phrase = newPhrase();
-    await storeNew(password, (await fromPhrase(phrase)).from, restoreHeight);
+    await storeNew(password, { ...(await fromPhrase(phrase)).from, fresh: true }, restoreHeight);
     return { seed: phrase };
   },
 
   // From 25 words, or from keys (address and view key, plus the spend key unless it's meant to be view-only).
   async restore({ password, restoreHeight, ...source }: Source & { password: string; restoreHeight?: number }) {
     if (await kvGet('vault')) throw new Error('A wallet already exists');
-    const { from } = await walletSource(source);
-    await storeNew(password, from, Math.max(0, Math.floor(Number(restoreHeight) || 0)));
+    if (typeof password !== 'string' || password.length < 8) throw new Error('Use a password of at least 8 characters');
+    const { from, birthday } = await walletSource(source);
+    await storeNew(password, from, await startFor(restoreHeight, birthday));
+    return { ok: true };
+  },
+
+  // The restore screen checks the words or keys before it asks for a password, so a typo shows up next to the words. It
+  // says yes or no and nothing more.
+  async checkSource(source: Source) {
+    await walletSource(source);
     return { ok: true };
   },
 
   // The password opens the saved balance, and that's all this waits for. The engine starts behind the screen.
   async unlock({ password }: { password: string }) {
-    const key = await passwordKey(password);
+    const duress = await kvGet<DuressRecord>('duress');
+    // With a duress password set, both keys are worked out side by side, so the real password, the duress password and a
+    // wrong one all take the same time.
+    const [real, other] = await Promise.allSettled([passwordKey(password), duress ? deriveKey(password, duress.salt, duress.iterations) : Promise.resolve(null)]);
+    if (real.status === 'rejected') {
+      const decoyKey = other.status === 'fulfilled' ? other.value : null;
+      const secret = decoyKey ? await secretOf(decoyKey, DECOY).catch(() => null) : null;
+      if (!decoyKey || !secret) throw real.reason;
+      decoy = true;
+      activeId = DECOY;
+      const sealedSnap = await kvGet<Sealed>(wk('snap', DECOY));
+      begin(decoyKey, secret, sealedSnap ? await unsealJson<Snapshot>(decoyKey, sealedSnap).catch(() => ({ ...BLANK })) : { ...BLANK }, DECOY);
+      // The screens turn Face ID off, so nobody can make you open the real wallet with your face next.
+      return { ok: true, bio: false };
+    }
+    const key = real.value;
+    decoy = false;
     const registry = await readRegistry();
     let id = registry.list.some((w) => w.id === registry.active) ? registry.active : registry.list[0]!.id;
     let secret: Secret | null = await secretOf(key, id).catch(() => null);
@@ -900,24 +1115,38 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     const next = { ...prefs };
     if (AUTO_LOCK_CHOICES.includes(Number(change.autoLock))) next.autoLock = Number(change.autoLock);
     for (const key of ['fastOpen', 'hidden', 'timings', 'prices', 'btc'] as const) if (typeof change[key] === 'boolean') next[key] = change[key];
-    const btcTurnedOn = next.btc && !prefs.btc;
+    if (typeof change.currency === 'string' && isCurrency(change.currency)) next.currency = change.currency;
+    if (change.notify && typeof change.notify === 'object') {
+      next.notify = { ...DEFAULT_PREFS.notify, ...prefs.notify };
+      for (const k of ['received', 'sent', 'failed', 'nfts', 'system'] as const) if (typeof (change.notify as any)[k] === 'boolean') next.notify[k] = (change.notify as any)[k];
+    }
+    if (change.tokens && typeof change.tokens === 'object') {
+      next.tokens = { ...prefs.tokens };
+      // true/false: switched on or off; null: back to the default.
+      for (const [id, on] of Object.entries(change.tokens as Record<string, boolean | null>)) { if (!assetById(id)) continue; if (typeof on === 'boolean') next.tokens[id] = on; else if (on === null) delete next.tokens[id]; }
+    }
     prefs = next;
-    if (btcTurnedOn && session?.btc) syncBitcoin(session).catch(() => {});
+    if (session?.chains && change.tokens) syncChains(session, liveChains(session.chains)).catch(() => {});
     await kvSet('prefs', prefs);
     return prefs;
   },
 
   // --- Wallets, like Phantom's accounts ---
   async wallets() {
+    if (decoy) {
+      const d = await kvGet<DuressRecord>('duress');
+      return { active: DECOY, list: d ? [decoyEntry(d)] : [], canAdd: false };
+    }
     if (session) await rememberAddress(session).catch(() => {});
     const registry = await readRegistry();
-    return { active: session?.id ?? activeId, list: registry.list };
+    return { active: session?.id ?? activeId, list: registry.list, canAdd: true };
   },
 
   // A brand-new wallet (its 25 words come back to be written down), one restored from words, or one imported from keys. It
   // opens straight away.
   async addWallet({ label, mode, restoreHeight, ...source }: Source & { label?: string; mode: 'create' | 'restore' | 'keys'; restoreHeight?: number }) {
     const s = requireSession();
+    if (decoy) throw new Error("Couldn't add a wallet right now. Try again later.");
     let from: SecretFrom;
     let height: number;
     let address: string;
@@ -925,9 +1154,11 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     if (mode === 'create') {
       height = Math.max(0, (await nodeHeight(await pickNode())) - 10);
       ({ from, address } = await fromPhrase(newPhrase()));
+      from = { ...from, fresh: true };
     } else {
-      ({ from, address, viewOnly } = await walletSource(mode === 'restore' ? { seed: String(source.seed ?? '') } : { address: source.address, viewKey: source.viewKey, spendKey: source.spendKey }));
-      height = Math.max(0, Math.floor(Number(restoreHeight) || 0));
+      let birthday: number | undefined;
+      ({ from, address, viewOnly, birthday } = await walletSource(mode === 'restore' ? { seed: String(source.seed ?? '') } : { address: source.address, viewKey: source.viewKey, spendKey: source.spendKey }));
+      height = await startFor(restoreHeight, birthday);
     }
     await rememberAddress(s).catch(() => {});
     const registry = await readRegistry();
@@ -945,6 +1176,7 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
   async switchWallet({ id }: { id: string }) {
     const s = requireSession();
     if (id === s.id) return { ok: true };
+    if (decoy) throw new Error('That wallet is no longer on this device');
     const registry = await readRegistry();
     if (!registry.list.some((w) => w.id === id)) throw new Error('That wallet is no longer on this device');
     await openWallet(s, id, await secretOf(s.key, id), registry);
@@ -954,6 +1186,12 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
   async renameWallet({ id, label }: { id: string; label: string }) {
     const name = String(label ?? '').trim().slice(0, 32);
     if (!name) throw new Error('Give it a name');
+    if (decoy) {
+      const d = await kvGet<DuressRecord>('duress');
+      if (!d || id !== DECOY) throw new Error('That wallet is no longer on this device');
+      await kvSet('duress', { ...d, label: name });
+      return { ok: true };
+    }
     const registry = await readRegistry();
     const entry = registry.list.find((w) => w.id === id);
     if (!entry) throw new Error('That wallet is no longer on this device');
@@ -964,6 +1202,10 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
 
   // Deletes a wallet from this device, only with the password. Its coins stay on the chain; its words or keys bring it back.
   async removeWallet({ id, password }: { id: string; password: string }) {
+    if (decoy) {
+      await duressKey(password);
+      throw new Error(id === DECOY ? 'This is your only wallet. Add another one before removing it.' : 'That wallet is no longer on this device');
+    }
     const key = await passwordKey(password);
     const registry = await readRegistry();
     if (!registry.list.some((w) => w.id === id)) throw new Error('That wallet is no longer on this device');
@@ -971,7 +1213,7 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     if (!rest.length) throw new Error('This is your only wallet. Add another one before removing it.');
     if (session && session.id === id) await openWallet(session, rest[0]!.id, await secretOf(key, rest[0]!.id), { ...registry, list: rest });
     else if (activeId === id) activeId = rest[0]!.id;
-    for (const name of ['data', 'snap', 'scan-keys', 'scan-state', 'btc']) await kvSet(wk(name, id), null);
+    for (const name of ['data', 'snap', 'scan-keys', 'scan-state', 'btc', 'chains']) await kvSet(wk(name, id), null);
     if (id === 'main') {
       // The first vault stays as the password check, with the words in it replaced.
       const record = await kvGet<VaultRecord>('vault');
@@ -979,15 +1221,22 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     } else {
       await kvSet(wk('vault', id), null);
     }
+    // Nothing of the removed wallet stays behind: its notifications and the sites it was connected to go too.
+    await notesLoaded;
+    inbox = inbox.filter((n) => n.wallet !== id);
+    await kvSet('notes', inbox);
+    prefs = { ...prefs, sites: Object.fromEntries(Object.entries(prefs.sites ?? {}).filter(([k]) => !k.startsWith(`${id}|`))) };
+    await kvSet('prefs', prefs);
     await writeRegistry({ active: activeId, list: rest });
     return { ok: true };
   },
 
   // Like Phantom's Show Private Key: the address, private view key, private spend key and start block, only with the password.
   async walletKeys({ id, password }: { id?: string; password: string }) {
-    const key = await passwordKey(password);
-    const registry = await readRegistry();
-    const entry = registry.list.find((w) => w.id === (id ?? session?.id ?? activeId));
+    const key = await sessionKey(password);
+    const d = decoy ? await kvGet<DuressRecord>('duress') : null;
+    const list = decoy ? (d ? [decoyEntry(d)] : []) : (await readRegistry()).list;
+    const entry = list.find((w) => w.id === (id ?? session?.id ?? activeId));
     if (!entry) throw new Error('That wallet is no longer on this device');
     const secret = await secretOf(key, entry.id);
     if (!secret.seed) return { label: entry.label, address: secret.address, viewKey: secret.viewKey, spendKey: '', viewOnly: true, restoreHeight: secret.restoreHeight };
@@ -1061,11 +1310,13 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
 
   // The 25 words, only with the password, straight from the encrypted vault.
   async revealSeed({ password, id }: { password: string; id?: string }) {
-    const key = await passwordKey(password);
+    const key = await sessionKey(password);
+    if (decoy && id && id !== DECOY) throw new Error('That wallet is no longer on this device');
     const secret = await secretOf(key, id ?? session?.id ?? activeId);
     if (!secret.seed) throw new Error("This wallet is view-only, so it has no recovery words. Its address and view key are in Wallets, under Show private keys.");
-    // A 12-word wallet also shows its 25 Monero words on request, for Monero-only apps like Feather or the official wallet.
-    return secret.mnemonic ? { seed: secret.mnemonic, monero: secret.seed } : { seed: secret.seed };
+    // A 12-word or 16-word wallet also shows its 25 Monero words on request, for Monero-only apps like the official wallet.
+    if (secret.mnemonic) return { seed: secret.mnemonic, monero: secret.seed };
+    return secret.polyseed ? { seed: secret.polyseed, monero: secret.seed } : { seed: secret.seed };
   },
 
   // Everything sealed with the old password's key is sealed again with the new one. All of it is prepared first, the vault is
@@ -1073,6 +1324,10 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
   async changePassword({ current, next }: { current: string; next: string }) {
     const s = requireSession();
     if (typeof next !== 'string' || next.length < 8) throw new Error('Use at least 8 characters');
+    // With the decoy open, "the password" is the duress password, and only the decoy's own storage changes.
+    if (decoy) return changeDuress(s, current, next);
+    const duress = await kvGet<DuressRecord>('duress');
+    if (duress && (await secretOf(await deriveKey(next, duress.salt, duress.iterations), DECOY).then(() => true, () => false))) throw new Error('That is your duress password. Pick a different one.');
     const record = await kvGet<VaultRecord>('vault');
     if (!record) throw new Error('No wallet here yet');
     const oldKey = await deriveKey(current, record.salt, record.iterations);
@@ -1088,7 +1343,7 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
       if (data) {
         try { plan.push({ key: wk('data', id), next: { keys: await seal(newKey, await unseal(oldKey, data.keys)), cache: await seal(newKey, await unseal(oldKey, data.cache)) }, old: data }); } catch { /* unreadable: leave it */ }
       }
-      for (const name of ['snap', 'btc']) {
+      for (const name of ['snap', 'btc', 'chains']) {
         const sealed = await kvGet<Sealed>(wk(name, id));
         if (sealed) { try { plan.push({ key: wk(name, id), next: await seal(newKey, await unseal(oldKey, sealed)), old: sealed }); } catch { /* unreadable */ } }
       }
@@ -1116,7 +1371,50 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
 
   // Confirms the password without opening anything, for turning on Face ID in Settings.
   async checkPassword({ password }: { password: string }) {
+    await sessionKey(password);
+    return { ok: true };
+  },
+
+  // --- Duress password (Settings, Security & Privacy) ---
+  // Not offered while the decoy is open, so it can't give itself away.
+  async duress() {
+    if (decoy) return { available: false };
+    const d = await kvGet<DuressRecord>('duress');
+    return { available: true, on: Boolean(d), address: d?.address ?? '' };
+  },
+
+  // Sets the duress password and makes its decoy: a new wallet with its own 12 words, which come back to be written down.
+  async setDuress({ password, duress: next }: { password: string; duress: string }) {
+    if (decoy) throw new Error('Wrong password');
+    requireSession();
+    if (await kvGet('duress')) throw new Error('A duress password is already set. Turn it off first.');
     await passwordKey(password);
+    if (typeof next !== 'string' || next.length < 8) throw new Error('Use at least 8 characters');
+    if (next === password || (await passwordKey(next).then(() => true, () => false))) throw new Error('Pick a duress password that is different from your real one');
+    const height = Math.max(0, (await nodeHeight(await pickNode())) - 10);
+    const phrase = newPhrase();
+    const { from, address } = await fromPhrase(phrase);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const key = await deriveKey(next, salt);
+    const secret: Secret = { ...from, fresh: true, restoreHeight: height, walletPassword: crypto.randomUUID() };
+    for (const name of DECOY_STORE) await kvSet(wk(name, DECOY), null);
+    await kvSet(wk('vault', DECOY), { sealed: await sealJson(key, secret) });
+    const record: DuressRecord = { salt, iterations: PBKDF2_ITERATIONS, address, label: DEFAULT_LABEL, created: Date.now() };
+    await kvSet('duress', record);
+    return { seed: phrase, address };
+  },
+
+  // Turns it off and deletes the decoy from this device. Its coins stay on the chain; its 12 words bring it back.
+  async removeDuress({ password }: { password: string }) {
+    if (decoy) throw new Error('Wrong password');
+    await passwordKey(password);
+    await kvSet('duress', null);
+    for (const name of DECOY_STORE) await kvSet(wk(name, DECOY), null);
+    await notesLoaded;
+    inbox = inbox.filter((n) => n.wallet !== DECOY);
+    await kvSet('notes', inbox);
+    prefs = { ...prefs, sites: Object.fromEntries(Object.entries(prefs.sites ?? {}).filter(([k]) => !k.startsWith(`${DECOY}|`))) };
+    await kvSet('prefs', prefs);
     return { ok: true };
   },
 
@@ -1161,17 +1459,20 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     if (s.phase === 'failed') throw new Error('The wallet engine did not start. Lock Walnero and open it again.');
     await s.ready;
     if (!s.sendPaused) await pauseSyncing(s);
+    s.pending = null;
+    s.pendingReview = '';
     await validAddress(address.trim());
     const atomic = fromXmr(amount);
     if (atomic <= 0n) throw new Error('Enter an amount above zero');
+    const level = Object.hasOwn(XMR_PRIORITY, speed) ? speed : 'auto';
     try {
-      s.pending = await s.wallet.createTx({ accountIndex: 0, address: address.trim(), amount: atomic, relay: false, priority: XMR_PRIORITY[speed] ?? 0 });
+      s.pending = await s.wallet.createTx({ accountIndex: 0, address: address.trim(), amount: atomic, relay: false, priority: XMR_PRIORITY[level] });
       s.pendingReview = crypto.randomUUID();
     } catch (error: any) {
       const text = String(error?.message ?? error);
       throw new Error(/not enough|unlocked/i.test(text) ? "You don't have enough unlocked XMR for that" : text);
     }
-    return { fee: toXmr(s.pending.getFee()), amount: toXmr(atomic), review: s.pendingReview, speed: speed in XMR_PRIORITY ? speed : 'auto' };
+    return { fee: toXmr(s.pending.getFee()), amount: toXmr(atomic), review: s.pendingReview, speed: level };
   },
 
   async send({ review }: { review?: string }) {
@@ -1179,9 +1480,11 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     if (s.viewOnly) throw new Error(VIEW_ONLY_MESSAGE);
     if (!s.pending) throw new Error('Review the payment first');
     if (!review || review !== s.pendingReview) throw new Error('Another payment was reviewed since this one. Review this one again.');
-    const hash = await s.wallet.relayTx(s.pending);
+    // Taken before relaying, so a second tap finds nothing to send instead of relaying the same payment again.
+    const tx = s.pending;
     s.pending = null;
     s.pendingReview = '';
+    const hash = await s.wallet.relayTx(tx);
     s.sendPaused = 0;
     resumeSyncing(s, 2000);
     refresh(s);
@@ -1200,6 +1503,46 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
 
   async names() {
     return (await readNames(requireSession())).sort(byRecent);
+  },
+
+  // Labeled receive addresses, like Cake's: a Monero subaddress with a name for who pays you, and what it holds now. They're
+  // account 0's own addresses, so Home's balance and Send already count them; the fast scan watches the first 200.
+  async xmrAddresses() {
+    const s = requireSession();
+    if (!s.wallet) throw new Error(SLOW_MESSAGE);
+    const subs = await s.wallet.getSubaddresses(0);
+    return subs.filter((a: any) => a.getIndex() > 0 && a.getLabel()).map((a: any) => ({ index: a.getIndex(), address: a.getAddress(), label: a.getLabel(), holds: toXmr(a.getBalance()), used: Boolean(a.getIsUsed()) }));
+  },
+  async xmrNewAddress({ label }: { label: string }) {
+    const s = requireSession();
+    if (!s.wallet) throw new Error(SLOW_MESSAGE);
+    const clean = String(label ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!clean) throw new Error('Give the address a name, like who will pay you');
+    if ((await s.wallet.getSubaddresses(0)).length >= 200) throw new Error("That's all 200 addresses Walnero watches. Reuse one you have.");
+    const a = await s.wallet.createSubaddress(0, clean);
+    await saveData(s);
+    return { index: a.getIndex(), address: a.getAddress(), label: clean };
+  },
+  async xmrLabel({ index, label }: { index: number; label: string }) {
+    const s = requireSession();
+    if (!s.wallet) throw new Error(SLOW_MESSAGE);
+    const clean = String(label ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!clean) throw new Error('Give the address a name, like who will pay you');
+    if (!Number.isInteger(index) || index < 1) throw new Error('That address is not in this wallet');
+    await s.wallet.setSubaddressLabel(0, index, clean);
+    await saveData(s);
+    return true;
+  },
+
+  // Before a payment: does the address being paid look like one this wallet knows (a saved name, or an address paid
+  // before) without being it? Address-poisoning scams make one with the same start and end. See src/wallet/lookalike.ts.
+  async checkRecipient({ address }: { address: string }) {
+    const s = requireSession();
+    const known: KnownAddress[] = (await readNames(s)).map((n) => ({ address: n.address, label: '@' + n.name }));
+    for (const tx of s.snap.txs ?? []) if (!tx.incoming) for (const to of tx.to ?? []) known.push({ address: to, label: '' });
+    if (s.chains) for (const c of Object.values(s.chains)) for (const tx of c.live.txs ?? []) if (!tx.incoming) for (const to of tx.to ?? []) known.push({ address: to, label: '' });
+    const match = lookAlike(String(address ?? '').trim(), known);
+    return match ? { address: match.address, label: match.label } : null;
   },
 
   async saveName({ name, address }: { name: string; address: string }) {
@@ -1279,113 +1622,173 @@ const methods: Record<string, (params: any) => Promise<unknown>> = {
     return { started: true };
   },
 
-  // Called while the wallet is closed, so a long gap never builds up. On Chrome's timer it stays quiet on two threads. When the
-  // popup opens someone is about to need it, so it uses everything and is often done before the password is typed.
+  // Called while the wallet is closed, so a long gap never builds up (wallet/catchup.ts).
   async catchup({ eager }: { eager?: boolean } = {}) {
-    if (session) return { skipped: 'open' };
-    const threads = eager ? allThreads() : BACKGROUND_THREADS;
-    if (backgroundScan) {
-      if (!eager || backgroundThreads >= threads) return { skipped: 'already running' };
-      backgroundScan.abort();
-      await backgroundDone;
-    }
-    const scanner = await loadScanner();
-    if (!scanner) return { skipped: 'no wallet' };
-    const manifest = await readManifest();
-    if (scanner.state.cursor + 1 < manifest.from) return { skipped: 'older than the feed' };
-    if (session) return { skipped: 'open' };
-    const controller = new AbortController();
-    backgroundScan = controller;
-    backgroundThreads = threads;
-    const started = Date.now();
-    const work = advance(scanner, manifest, threads, () => {}, controller.signal);
-    backgroundDone = work.catch(() => {}).finally(() => { if (backgroundScan === controller) backgroundScan = null; });
-    let stats;
-    try {
-      stats = await work;
-    } catch (error) {
-      // A feed that fails its check gets nothing recorded. The next unlock finds out the same way and takes the long route.
-      if (error instanceof FeedRejected) return { rejected: error.message, cursor: scanner.state.cursor };
-      throw error;
-    }
-    return { ...stats, cursor: scanner.state.cursor, hits: scanner.state.hits.length, seconds: (Date.now() - started) / 1000 };
+    return background.catchup({ eager });
   },
 
-  // OpenAlias: the address behind a name like donate.getmonero.org, checked to be a valid address for this network.
-  async resolveAlias({ name, coin = 'xmr' }: { name: string; coin?: AliasCoin }) {
-    const alias = await resolveAlias(String(name ?? ''), coin === 'btc' ? 'btc' : 'xmr');
-    try {
-      if (coin === 'btc') checkAddress(BTC_NET, alias.address); else await validAddress(alias.address);
-    } catch {
-      throw new Error(`${alias.name} gives an address that isn't for ${coin === 'btc' ? BTC_NET.name : NETWORK_WORDS}`);
-    }
+  // OpenAlias: the address behind a name like donate.getmonero.org, checked to be a valid address for this coin and network.
+  // asset: which coin's record to use (Monero when not given).
+  async resolveAlias({ name, asset }: { name: string; asset?: string }) {
+    if (!looksLikeAlias(String(name ?? ''))) throw new Error('Type a name like donate.getmonero.org');
+    const def = asset ? assetById(asset) : undefined;
+    if (asset && !def) throw new Error('That coin isn\'t in Walnero');
+    const alias = await resolveAlias(String(name ?? ''), (def ? def.ticker.toLowerCase() : 'xmr') as AliasCoin);
+    alias.address = alias.address.trim();
+    const ok = def ? validAssetAddress(def, alias.address) : await validAddress(alias.address).then(() => true, () => false);
+    if (!ok) throw new Error(`${alias.name} gives an address that isn't for ${def ? chainName(def.chain) : NETWORK_WORDS}`);
     return alias;
   },
 
-  // --- Bitcoin, from the same 12 words ---
-  // available: whether this wallet can have Bitcoin at all (12 words, not view-only), and why not.
-  async btc() {
+  // --- Other coins (wallet/assets.ts): one set of calls for all of them, by token id ---
+  // Every token, whether it shows on Home, its balance and state. available: this wallet can hold it at all.
+  async assets() {
     const s = requireSession();
     const available = s.phrase && !s.viewOnly;
-    const b = s.btc;
-    const txs = b ? btcHistory(b.acct, b.state).slice(0, 30).map((t) => ({
-      hash: t.txid, incoming: t.incoming, amount: toBtc(t.amount), confirmations: t.confirmations, confirmed: t.confirmed, time: t.time,
-      ...(t.fee != null && { fee: toBtc(t.fee) }), ...(t.height && { height: t.height }), ...(t.to?.length && { to: t.to }), ...(t.on && { on: t.on }), ...(t.self && { self: true }),
-    })) : [];
-    return {
-      available, why: s.viewOnly ? 'viewonly' : !s.phrase ? 'words25' : '', ready: Boolean(b), network: MAINNET ? 'bitcoin' : 'testnet4', explorer: BTC_NET.explorer,
-      balance: toBtc(b?.state.balance ?? 0), pending: toBtc(b?.state.pending ?? 0), txs, height: b?.state.height ?? 0,
-      updated: b?.state.updated ?? 0, syncing: Boolean(b?.syncing), scanned: Boolean(b?.scanned), error: b?.error ?? '',
-    };
+    return allAssets().map((def) => {
+      const chain = s.chains?.[def.chain];
+      const { balance, pending } = assetView(def, chain);
+      return {
+        ...def, available, why: s.viewOnly ? 'viewonly' : !s.phrase ? 'words25' : '', shown: shown(def, s.chains), enabled: enabled(def), set: prefs.tokens?.[def.id] ?? null,
+        ready: Boolean(chain?.updated), balance, pending, syncing: Boolean(chain?.syncing), error: chain?.error ?? '', updated: chain?.updated ?? 0, network: chainName(def.chain),
+      };
+    });
   },
 
-  async btcRefresh() {
+  async assetTxs({ id }: { id: string }) {
     const s = requireSession();
-    await syncBitcoin(s);
+    const def = assetById(String(id ?? ''));
+    if (!def || !s.chains) return [];
+    return assetView(def, s.chains[def.chain]).txs.map((t) => ({ ...t, explorer: explorerFor(def.chain, t.hash) }));
+  },
+
+  // Activity across every token that shows on Home, each payment tagged with its token.
+  async assetActivity() {
+    const s = requireSession();
+    if (!s.chains || s.viewOnly || !s.phrase) return [];
+    return allAssets().filter((def) => shown(def, s.chains)).flatMap((def) => assetView(def, s.chains![def.chain]).txs.map((t) => ({ ...t, asset: def.id, explorer: explorerFor(def.chain, t.hash) })));
+  },
+
+  // --- Tokens added by contract address, and NFTs ---
+  async lookupToken({ chain, address }: { chain: string; address: string }) {
+    const meta = await lookupTokenMeta(String(chain ?? ''), String(address ?? '').trim());
+    recentLookups.set(`${chain}:${String(address ?? '').trim()}`, { at: Date.now(), meta });
+    const already = assetById(customId(meta.chain, meta.address)) ?? allAssets().find((a) => a.chain === meta.chain && a.token?.toLowerCase() === meta.address.toLowerCase());
+    return { ...meta, already: already ? already.ticker : null };
+  },
+
+  async addToken({ chain, address }: { chain: string; address: string }) {
+    await prefsLoaded;
+    // The engine's own lookup from moments ago (read from the chain, never from the screen), so Add doesn't ask again.
+    const recent = recentLookups.get(`${chain}:${String(address ?? '').trim()}`);
+    const meta = recent && Date.now() - recent.at < 10 * 60_000 ? recent.meta : await lookupTokenMeta(String(chain ?? ''), String(address ?? '').trim());
+    const id = customId(meta.chain, meta.address);
+    if (allAssets().some((a) => a.chain === meta.chain && a.token?.toLowerCase() === meta.address.toLowerCase())) throw new Error(`${meta.symbol} is already in your list`);
+    if (prefs.customTokens.length >= 50) throw new Error('That\'s 50 added tokens already. Remove one first.');
+    const token: CustomToken = { chain: meta.chain, address: meta.address, name: meta.name, symbol: meta.symbol, decimals: meta.decimals, listed: meta.listed };
+    prefs = { ...prefs, customTokens: [...prefs.customTokens, token], tokens: { ...prefs.tokens, [id]: true } };
+    setCustomAssets(prefs.customTokens);
+    await kvSet('prefs', prefs);
+    if (session?.chains) syncChains(session, [meta.chain]).catch(() => {});
+    return { id };
+  },
+
+  async removeToken({ id }: { id: string }) {
+    await prefsLoaded;
+    const def = assetById(String(id ?? ''));
+    if (!def?.custom) throw new Error('Only tokens you added can be removed');
+    const tokens = { ...prefs.tokens };
+    delete tokens[def.id];
+    prefs = { ...prefs, customTokens: prefs.customTokens.filter((t) => customId(t.chain, t.address) !== def.id), tokens };
+    setCustomAssets(prefs.customTokens);
+    await kvSet('prefs', prefs);
     return { ok: true };
   },
 
-  async btcReceive() {
-    const b = requireBtc(requireSession());
-    return { address: receiveAddress(b.acct, b.state) };
-  },
-
-  // Rates for a payment to land in about an hour, half an hour, or the next block (sat/vB).
-  async btcFees() {
-    requireBtc(requireSession());
-    const rates = await btcFees(BTC_NET);
-    return (['slow', 'normal', 'fast'] as const).map((speed) => ({ speed, rate: rates[speed], time: BTC_SPEEDS[speed] }));
-  },
-
-  // Builds the payment (not signed yet) so the review can show the exact fee. amount: BTC as text, or 'all'.
-  async btcEstimate({ address, amount, speed = 'normal' }: { address: string; amount: string; speed?: 'slow' | 'normal' | 'fast' }) {
+  // NFTs on this wallet's Ethereum address, read every few minutes at most.
+  async nfts() {
     const s = requireSession();
-    const b = requireBtc(s);
-    s.btcPending = null;
-    const sats = amount === 'all' ? 'all' : fromBtc(amount);
-    if (sats !== 'all' && sats <= 0) throw new Error('Enter an amount above zero');
-    if (!b.scanned) await syncBitcoin(s);
-    const rate = (await btcFees(BTC_NET))[speed in BTC_SPEEDS ? speed : 'normal'];
-    const plan = planPayment(b.acct, b.state, await spendable(b.acct, b.state), String(address ?? ''), sats, rate);
-    const review = crypto.randomUUID();
-    s.btcPending = { plan, review };
-    return { amount: toBtc(plan.amount), fee: toBtc(plan.fee), rate, time: BTC_SPEEDS[speed in BTC_SPEEDS ? speed : 'normal'], to: plan.to, review };
+    if (!s.chains?.eth || s.viewOnly || !s.phrase) return { available: false, list: [] };
+    if (!s.nftCache || Date.now() - s.nftCache.at > 5 * 60 * 1000) s.nftCache = { at: Date.now(), list: await listNfts(s.chains.eth) };
+    return { available: true, list: s.nftCache.list };
+  },
+
+  async assetRefresh({ id }: { id: string }) {
+    const { def } = requireAsset(requireSession(), id);
+    await syncChains(session!, [def.chain]);
+    return { ok: true };
+  },
+
+  async assetReceive({ id }: { id: string }) {
+    const { def, chain } = requireAsset(requireSession(), id);
+    return { address: assetReceive(def, chain) };
+  },
+
+  async assetFees({ id }: { id: string }) {
+    const { def, chain } = requireAsset(requireSession(), id);
+    return assetFees(def, chain);
+  },
+
+  // Builds the payment (not signed) so the review shows its exact fee. amount: text, or 'all'.
+  async assetEstimate({ id, address, amount, speed = 'normal' }: { id: string; address: string; amount: string; speed?: string }) {
+    const s = requireSession();
+    const { def, chain } = requireAsset(s, id);
+    s.assetPending = null;
+    const to = String(address ?? '').replace(/\s+/g, '');
+    if (!validAssetAddress(def, to)) throw new Error(`That isn't a valid ${chainName(def.chain)} address`);
+    const { plan, review } = await estimateAsset(def, chain, to, String(amount ?? ''), String(speed));
+    const token = crypto.randomUUID();
+    s.assetPending = { plan, review: token };
+    return { ...review, review: token };
   },
 
   // Signs the reviewed payment with keys opened from the vault for this moment only, and broadcasts it.
-  async btcSend({ review }: { review?: string }) {
+  async assetSend({ id, review }: { id: string; review?: string }) {
     const s = requireSession();
-    requireBtc(s);
-    const pending = s.btcPending;
-    if (!pending) throw new Error('Review the payment first');
+    const { def, chain } = requireAsset(s, id);
+    const pending = s.assetPending;
+    if (!pending || pending.plan.def.id !== def.id) throw new Error('Review the payment first');
     if (!review || review !== pending.review) throw new Error('Another payment was reviewed since this one. Review this one again.');
-    s.btcPending = null;
+    s.assetPending = null;
     const secret = await secretOf(s.key, s.id);
-    if (!secret.mnemonic) throw new Error("This wallet's words can't sign Bitcoin");
-    const { txid, raw } = signPayment(pending.plan, await rootKey(secret.mnemonic), BTC_NET);
-    const sent = await broadcast(BTC_NET, raw);
-    setTimeout(() => { if (session === s) syncBitcoin(s).catch(() => {}); }, 2500);
-    return { hash: /^[0-9a-f]{64}$/.test(sent) ? sent : txid, amount: toBtc(pending.plan.amount), fee: toBtc(pending.plan.fee), to: pending.plan.to };
+    if (!secret.mnemonic) throw new Error("This wallet's words can't sign other coins");
+    const hash = await sendPlan(pending.plan, secret.mnemonic);
+    afterSend(pending.plan, chain);
+    setTimeout(() => { if (session === s) syncChains(s, [def.chain]).catch(() => {}); }, 3000);
+    const p = pending.plan.plan as any;
+    return { hash, to: p.to, explorer: explorerFor(def.chain, hash) };
+  },
+
+  // Quantum safety, for Settings: where each coin in use stands. Reads only public data (balances, whether an address has
+  // ever sent). Monero has nothing to check: every output's key is public, so it waits on Monero's own upgrade.
+  async quantumCheck() {
+    const s = requireSession();
+    const coins: { chain: string; checked: boolean; exposed?: string; addresses?: number; sent?: boolean; error?: string }[] = [];
+    if (s.chains && !s.viewOnly && s.phrase) {
+      const inUse = liveChains(s.chains);
+      await Promise.all((['btc', 'ltc', 'eth', 'trx', 'sol'] as ChainKey[]).filter((k) => s.chains![k] && inUse.includes(k)).map(async (key) => {
+        const c = s.chains![key]!;
+        try {
+          if (c.live.utxo && !c.scanned) await syncChain(c);
+          coins.push({ chain: key, ...(await quantumState(c)) });
+        } catch (error: any) {
+          coins.push({ chain: key, checked: false, error: String(error?.message ?? error) });
+        }
+      }));
+    }
+    return { coins: coins.sort((a, b) => ['btc', 'ltc', 'eth', 'trx', 'sol'].indexOf(a.chain) - ['btc', 'ltc', 'eth', 'trx', 'sol'].indexOf(b.chain)) };
+  },
+
+  // Builds (not signs) the payment that moves Bitcoin or Litecoin off addresses that have already sent. It's sent with
+  // assetSend after the review, like any other payment.
+  async quantumMove({ id, speed = 'normal' }: { id: string; speed?: string }) {
+    const s = requireSession();
+    const { def, chain } = requireAsset(s, id);
+    s.assetPending = null;
+    const { plan, review } = await estimateMove(def, chain, String(speed));
+    const token = crypto.randomUUID();
+    s.assetPending = { plan, review: token };
+    return { ...review, review: token };
   },
 
   // Loads the engine before it's asked for. No keys involved: it makes a throwaway wallet and closes it.
@@ -1456,17 +1859,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.target !== 'wallet' || sender.id !== chrome.runtime.id || !(sender.url ?? '').startsWith(chrome.runtime.getURL(''))) return false;
   const run = methods[message.method];
   if (!run) { sendResponse({ ok: false, error: `Unknown method ${message.method}` }); return false; }
-  if (message.method !== 'catchup' && message.method !== 'warm') lastActive = Date.now();
+  // Websites' own requests don't count as someone using Walnero, so a busy site can't keep the wallet unlocked.
+  if (message.method !== 'catchup' && message.method !== 'warm' && message.method !== 'dappRequest') lastActive = Date.now();
   const waitForSwitch = switching && !SWITCHERS.has(message.method) ? switching : Promise.resolve();
   waitForSwitch.then(() => run(message.params ?? {})).then(
     (result) => sendResponse({ ok: true, result }),
-    (error) => sendResponse({ ok: false, error: String(error?.message ?? error) }),
+    (error) => sendResponse({ ok: false, error: String(error?.message ?? error), code: typeof error?.code === 'number' ? error.code : undefined }),
   );
   return true;
 });
 
 setInterval(() => { if (session) refresh(session); }, REFRESH_EVERY_MS);
-setInterval(() => { if (session?.btc && prefs.btc) syncBitcoin(session).catch(() => {}); }, BTC_REFRESH_MS);
+setInterval(() => { if (session?.chains) syncChains(session, liveChains(session.chains)).catch(() => {}); }, CHAINS_REFRESH_MS);
 // Screens poll while the popup is open, so no calls for 15 minutes means nobody is looking: lock.
 setInterval(() => { if (session && !session.full?.running && Date.now() - lastActive > prefs.autoLock * 60 * 1000) methods.lock({}); }, 30 * 1000);
 

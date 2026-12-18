@@ -1,0 +1,30 @@
+{
+ "measured": "2026-11-05T06:44:05.378Z",
+ "gapBlocks": 19973,
+ "normalSeconds": 74.9,
+ "coldOpenFirstPaintMs": 163,
+ "coldOpenLockScreenMs": 208,
+ "unlockToWalletMs": 259,
+ "engineOpenS": 2.88,
+ "scanS": 0.04,
+ "balanceRightS": 7.64,
+ "liveS": 10.91,
+ "scan": {
+  "txs": 16,
+  "bytes": 1542,
+  "fast": true,
+  "files": 10,
+  "checkedBlocks": 0,
+  "spotChecks": 0,
+  "hits": 7,
+  "threads": 15
+ },
+ "warmOpenFirstPaintMs": 140,
+ "warmOpenBalanceMs": 193,
+ "buildPaymentS": 9.52,
+ "estimate": {
+  "fee": "0.000043820000",
+  "amount": "0.000100000000",
+  "review": "a1d70ca4-e115-49b7-af28-fc0017037348"
+ }
+}

@@ -25,6 +25,7 @@ const diskDump = (page: any) => page.evaluate(async () => {
 test('create, lock, unlock', async ({ popup }) => {
   await popup.getByTestId('create').click();
   await popup.getByTestId('password').fill(PASSWORD);
+  await popup.getByTestId('password-next').click();
   await popup.getByTestId('password2').fill(PASSWORD);
   await shot(popup, '1.2-password.png');
   await popup.getByTestId('password-go').click();
@@ -34,7 +35,8 @@ test('create, lock, unlock', async ({ popup }) => {
   await popup.waitForTimeout(800);
   await shot(popup, '1.2-seed.png');
   const words = (await seedBox.locator('div').allInnerTexts()).map((t) => t.replace(/^\d+\s*/, '').trim());
-  expect(words).toHaveLength(25);
+  // New wallets are backed up with 12 words (the same words give Bitcoin and the other coins).
+  expect(words).toHaveLength(12);
 
   await popup.getByTestId('seed-done').click();
   await expect(popup.getByTestId('balance')).toBeVisible({ timeout: 30_000 });
@@ -42,7 +44,7 @@ test('create, lock, unlock', async ({ popup }) => {
   const dump = await diskDump(popup);
   console.log('stored keys:', dump.keys.join(', '));
   const found = words.filter((w) => w.length > 4 && dump.text.includes(w));
-  console.log('seed words readable on disk:', found.length, 'of 25');
+  console.log('seed words readable on disk:', found.length, 'of', words.length);
   expect(dump.text).not.toContain(words.join(' '));
   expect(found).toHaveLength(0);
   expect(dump.text).not.toContain(PASSWORD);
@@ -61,14 +63,19 @@ test('create, lock, unlock', async ({ popup }) => {
 
 test('restore gives the same wallet, and syncs to the real block height', async ({ popup }) => {
   await popup.getByTestId('restore').click();
+  // The words are checked on their own page, before any password is asked for.
   await popup.getByTestId('restore-seed').fill('not a real seed');
-  await popup.getByTestId('restore-password').fill(PASSWORD);
-  await popup.getByTestId('restore-go').click();
-  await expect(popup.getByTestId('restore-error')).toContainText('25 words');
+  await popup.getByTestId('restore-next').click();
+  await expect(popup.getByTestId('restore-error')).toContainText('12, 16 or 25 words');
+  await expect(popup.getByTestId('password')).toHaveCount(0);
 
   const info = await (await fetch(`${NODE}/get_info`)).json();
   await popup.getByTestId('restore-seed').fill(fixture.seed);
   await popup.getByTestId('restore-height').fill(String(info.height - 30));
+  await popup.getByTestId('restore-next').click();
+  await popup.getByTestId('password').fill(PASSWORD);
+  await popup.getByTestId('password-next').click();
+  await popup.getByTestId('password2').fill(PASSWORD);
   await popup.getByTestId('restore-go').click();
   await expect(popup.getByTestId('balance')).toBeVisible({ timeout: 90_000 });
 
@@ -93,7 +100,9 @@ test('restore gives the same wallet, and syncs to the real block height', async 
   expect(address).toBe(fixture.address);
   // Up to date has to mean the real tip, not just a label, so check against the server after a moment to settle.
   await popup.waitForTimeout(3000);
+  // The block height lives under Settings, Network.
   await popup.getByTestId('tab-settings').click();
+  await popup.getByTestId('set-network').click();
   const label = await popup.getByTestId('height').innerText();
   const shown = Number(label.match(/^([\d,]+) of/)![1].replace(/,/g, ''));
   const now = (await (await fetch(`${NODE}/get_info`)).json()).height;

@@ -35,6 +35,7 @@ async function phone(net) {
     await page.goto('http://localhost:4590/index.html');
     await page.getByTestId('create').click();
     await page.getByTestId('password').fill(password);
+    await page.getByTestId('password-next').click();
     await page.getByTestId('password2').fill(password);
     await page.getByTestId('password-go').click();
     await page.getByTestId('seed').waitFor({ timeout: 120000 });
@@ -142,7 +143,7 @@ try {
   await page.getByTestId('words-password').fill('first-password-1');
   await page.getByTestId('show-words').click();
   await page.getByTestId('reveal-seed').waitFor({ timeout: 30000 });
-  check((await page.getByTestId('reveal-seed').locator('div').count()) === 25, 'words show all 25 with the right password');
+  check((await page.getByTestId('reveal-seed').locator('div').count()) === 12, 'words show all 12 with the right password (new wallets use a 12-word phrase)');
   await shot('settings-words');
   await page.getByTestId('hide-words').click();
 
@@ -191,8 +192,11 @@ try {
   await funded.page.goto('http://localhost:4590/index.html');
   await funded.page.getByTestId('restore').click();
   await funded.page.getByTestId('restore-seed').fill(w.seed);
-  await funded.page.getByTestId('restore-password').fill('test-network-password');
   await funded.page.getByTestId('restore-height').fill('2243828');
+  await funded.page.getByTestId('restore-next').click();
+  await funded.page.getByTestId('password').fill('test-network-password');
+  await funded.page.getByTestId('password-next').click();
+  await funded.page.getByTestId('password2').fill('test-network-password');
   await funded.page.getByTestId('restore-go').click();
   await funded.page.getByTestId('balance').waitFor({ timeout: 120000 });
   for (let i = 0; i < 150; i++) { if ((await funded.page.getByTestId('sync-label').innerText()) === 'Up to date') break; await funded.page.waitForTimeout(2000); }

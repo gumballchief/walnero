@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Walnero screens under test</title></head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // A stand-in for the wallet engine: the test sets window.__engine[method] to answer each call the screens make.
+      window.__engine = {};
+      window.chrome = {
+        runtime: {
+          getContexts: async () => [{}],
+          getURL: (p) => p,
+          onMessage: { addListener() {}, removeListener() {} },
+          sendMessage: async (m) => {
+            const answer = window.__engine[m.method];
+            if (!answer) return { ok: false, error: 'Not answered in this test' };
+            try { return { ok: true, result: await answer(m.params) }; } catch (e) { return { ok: false, error: String(e.message) }; }
+          },
+        },
+        offscreen: { createDocument: async () => {} },
+      };
+    </script>
+    <script type="module" src="./harness.tsx"></script>
+  </body>
+</html>

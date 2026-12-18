@@ -1,0 +1,20 @@
+{
+  "node": "http://node.monerodevs.org:18089",
+  "measuredAt": "2026-11-05T00:43:46.319Z",
+  "tip": 3799404,
+  "createSeconds": 1.7,
+  "firstOpenWalkSeconds": 53.7,
+  "firstOpenWalkedFrom": 3798684,
+  "stoppedAtHeight": 3798979,
+  "cacheMB": 0.8,
+  "keysKB": 1.7,
+  "reopenSeconds": 0.6,
+  "normalCatchUpSeconds": 78.8,
+  "normalBlocksFetched": 427,
+  "normalHeight": 3799406,
+  "normalBalance": "0",
+  "skipCatchUpSeconds": 17.2,
+  "skipBlocksFetched": 1,
+  "skipHeight": 3799406,
+  "skipBalance": "0"
+}

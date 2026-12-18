@@ -11,7 +11,7 @@ What worked when getting Monero's wallet engine (monero-ts 0.11.21) running in a
 
 ## Instant open (Stage 2.2 to 2.4)
 
-- Run the feed first: `node feed/src/feed.mjs --node http://node.monerodevs.org:38089 --days 31 --port 8787 --out feed/data/stagenet` from the repo root. Without it the wallet falls back to a normal sync, on purpose.
+- Run the feed first: `node feed/src/feed.mjs --node http://node.monerodevs.org:38089 --days 31 --port 8787 --out feed/data/stagenet` from `monero-wallet/`. Without it the wallet falls back to a normal sync, on purpose.
 - Rebuild the scanner with `npm run scan:build`. `tools/gen-field.mjs` writes `src/field_gen.rs`. A built copy of the `.wasm` is kept in `scan-wasm/` because Smart App Control can block toolchains. No crate here may have a build script.
 - `tests/06-instant` and `tests/08-closed-payment` need `extension/scripts/make-month-old-wallet.mjs` output served on 8788 (`feed/bench/make-synth.mjs` serves that folder). Its true balance goes stale after any real send, so regenerate it. `08` and `04` spend real test coins.
 - Before public release remove: `window.walnero`, offscreen `testImport` and `timing`, the bench page, `http://127.0.0.1:8787/*` from host permissions.

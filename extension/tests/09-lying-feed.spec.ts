@@ -236,7 +236,9 @@ test('a lie aimed only at this wallet can hide money for a while, and Full check
 
     await wallet.page.reload();
     await expect(wallet.page.getByTestId('balance')).toBeVisible();
+    // Full check lives under Settings, Network.
     await wallet.page.getByTestId('tab-settings').click();
+    await wallet.page.getByTestId('set-network').click();
     await wallet.page.getByTestId('full-check').click();
     const started = Date.now();
     const beat = setInterval(async () => {

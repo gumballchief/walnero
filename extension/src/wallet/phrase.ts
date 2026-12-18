@@ -15,9 +15,18 @@ export const newPhrase = () => generateMnemonic(wordlist, 128);
 export const isPhrase = (phrase: string) => validateMnemonic(clean(phrase), wordlist);
 export const phraseWordCount = (phrase: string) => clean(phrase).split(' ').filter(Boolean).length;
 
-// The root key every coin's keys are derived from. Slow on purpose (2048 rounds), so it's made once per use.
+// The 64-byte seed the 12 words stand for. Slow on purpose (2048 rounds), so it's made once per use. Solana's keys come
+// straight from it (SLIP-10, see sol.ts); every other coin's come from the root key below.
+export async function phraseSeed(phrase: string): Promise<Uint8Array> {
+  const words = clean(phrase);
+  if (!validateMnemonic(words, wordlist)) throw new Error("Those words don't check out");
+  return mnemonicToSeed(words);
+}
+
+export const rootFromSeed = (seed: Uint8Array) => HDKey.fromMasterSeed(seed);
+
 export async function rootKey(phrase: string): Promise<HDKey> {
-  return HDKey.fromMasterSeed(await mnemonicToSeed(clean(phrase)));
+  return rootFromSeed(await phraseSeed(phrase));
 }
 
 // Monero's private spend key, as hex.

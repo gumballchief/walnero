@@ -1,6 +1,9 @@
 // Makes a truly month-old saved wallet on the test network: the real test wallet, stopped a month behind and saved exactly
 // as it stood. Then it carries on with a normal block by block sync through the same month, for the time to beat and for the
 // true balance the fast path has to match. Stagenet coins only.
+//   node scripts/make-month-old-wallet.mjs [node] [restoreHeight]
+// restoreHeight defaults to a month ago. Give an older one (the test wallet's history starts at 2222448) when the wallet had
+// no payments in the last month: it still stops a month behind, but keeps its coins, so the tests have a real balance to check.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,13 +17,14 @@ const seconds = (from) => +((Date.now() - from) / 1000).toFixed(1);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 
 const tip = (await (await fetch(`${NODE}/get_info`)).json()).height - 1;
-const restoreHeight = tip - 30 * 720;
+const monthAgo = tip - 30 * 720;
+const restoreHeight = process.argv[3] ? Math.min(Number(process.argv[3]), monthAgo) : monthAgo;
 const walletPassword = 'month-old-test';
 log(`tip ${tip}, restoring from ${restoreHeight}`);
 const wallet = await lib.createWalletFull({ networkType: lib.MoneroNetworkType.STAGENET, password: walletPassword, seed: fixture.seed, restoreHeight, server: { uri: NODE }, proxyToWorker: false });
 
 let stoppedAt = 0;
-const stopAt = restoreHeight + 200;
+const stopAt = monthAgo + 200;
 const listener = new (class extends lib.MoneroWalletListener {
   async onSyncProgress(height) {
     if (!stoppedAt && height >= stopAt) {

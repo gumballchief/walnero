@@ -7,6 +7,8 @@ const fixture = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'st
 const shot = (page: any, name: string) => { fs.mkdirSync(SHOTS, { recursive: true }); return page.screenshot({ path: path.join(SHOTS, name) }); };
 
 test('live prices in both directions, every state, and no way to start a swap yet', async ({ popup }) => {
+  // Swap is hidden (App.tsx SWAPS_ON) until a swap partner account and the hosted price server exist. Turn this back on with it.
+  test.skip(true, 'Swap is hidden until a swap partner is set up');
   test.setTimeout(240_000);
   const info = await (await fetch('http://node2.monerodevs.org:38089/get_info')).json();
   await popup.waitForFunction(() => (window as any).walnero);

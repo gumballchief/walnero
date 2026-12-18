@@ -12,7 +12,7 @@ import { rootKey } from '../src/wallet/phrase.ts';
 import { BLANK_BTC, BtcAccount, accountKey, btcHistory, btcNet, planPayment, signPayment, syncBtc, receiveAddress, btcFees, toBtc } from '../src/wallet/btc.ts';
 
 const results = [];
-const check = (ok, what) => results.push(`${ok ? 'PASS' : 'FAIL'} ${what}`);
+const check = (ok, what) => { const line = `${ok ? "PASS" : "FAIL"} ${what}`; results.push(line); console.log(line); };
 const PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const net = btcNet(true);
 const root = await rootKey(PHRASE);

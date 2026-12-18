@@ -36,3 +36,11 @@ Thumbs.db
 .vscode/
 .idea/
 .vercel/
+
+# generated: npm run build:android writes the Android app's web bundle here
+android/app/src/main/assets/web/
+android/app/src/main/assets/android-shim.js
+android/.gradle/
+android/local.properties
+*.keystore
+*.jks

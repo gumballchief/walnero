@@ -68,6 +68,7 @@ test('a brand new wallet: nothing to show, and it says what to do', async ({ pop
   test.setTimeout(240_000);
   await popup.getByTestId('create').click();
   await popup.getByTestId('password').fill(PASSWORD);
+  await popup.getByTestId('password-next').click();
   await popup.getByTestId('password2').fill(PASSWORD);
   await popup.getByTestId('password-go').click();
   await expect(popup.getByTestId('seed')).toBeVisible({ timeout: 90_000 });

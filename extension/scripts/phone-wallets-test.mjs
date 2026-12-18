@@ -69,11 +69,12 @@ try {
   await page.goto('http://localhost:4592/index.html');
   await page.getByTestId('create').click();
   await page.getByTestId('password').fill(PASS);
+  await page.getByTestId('password-next').click();
   await page.getByTestId('password2').fill(PASS);
   await page.getByTestId('password-go').click();
   await page.getByTestId('seed').waitFor({ timeout: 120000 });
   const mainWords = await readWords('seed');
-  check(mainWords.length === 25 && mainWords.every(Boolean), `first wallet shows its 25 words (${mainWords.length})`);
+  check(mainWords.length === 12 && mainWords.every(Boolean), `first wallet shows its 12 words (${mainWords.length})`);
   await page.getByTestId('seed-done').click();
   check(await waitSynced(), 'first wallet reaches Up to date');
   check((await title()) === 'Main wallet', `Home title is Main wallet (${await title()})`);
@@ -92,7 +93,7 @@ try {
   await page.getByTestId('aw-words').waitFor({ timeout: 120000 });
   await page.waitForTimeout(500);
   const savingsWords = await readWords('aw-words');
-  check(savingsWords.length === 25, `new wallet shows 25 words (${savingsWords.length})`);
+  check(savingsWords.length === 12, `new wallet shows 12 words (${savingsWords.length})`);
   await shot('words');
   await page.getByTestId('aw-words-done').click();
   check(await waitTitle('Savings'), 'Home title becomes Savings');

@@ -42,6 +42,40 @@ export async function chainOutputs(nodes: Nodes, from: number, to: number): Prom
   return out;
 }
 
+/** Most blocks a month of feed may explain with old-style transactions before the gap counts as a lie. */
+export const LEGACY_BLOCKS_LIMIT = 24;
+
+/** Every output in one block, counted from its real transactions. The per-block count above only covers modern (RingCT) outputs,
+ *  so a block holding an old-style transaction with visible amounts (still allowed when sweeping pre-2017 coins, seen in block
+ *  3812137) counts fewer there than the feed rightly lists. */
+export async function allOutputs(nodes: Nodes, height: number): Promise<number> {
+  return withNodes(nodes, async (node) => {
+    const block = await rpc(node, 'get_block', { height });
+    let count = JSON.parse(block.json).miner_tx.vout.length;
+    const hashes: string[] = block.tx_hashes ?? [];
+    for (let i = 0; i < hashes.length; i += 100) {
+      const res = await fetch(`${node}/get_transactions`, { method: 'POST', body: JSON.stringify({ txs_hashes: hashes.slice(i, i + 100), decode_as_json: true, prune: true }), signal: AbortSignal.timeout(20000) });
+      const reply = await res.json();
+      const byHash = new Map<string, any>((reply.txs ?? []).map((t: any) => [t.tx_hash, t]));
+      for (const hash of hashes.slice(i, i + 100)) {
+        const entry = byHash.get(hash);
+        if (!entry) throw new Error(`${node} did not return ${hash}`);
+        count += JSON.parse(entry.as_json).vout.length;
+      }
+    }
+    return count;
+  });
+}
+
+/** Blocks where the feed lists more outputs than the modern-output count get recounted in full from the chain, so old-style
+ *  transactions don't make an honest feed look like a liar. Too many such blocks and nothing is recounted, so the normal check fails. */
+export async function recountLegacyBlocks(nodes: Nodes, feedOuts: Map<number, number>, chainOuts: Map<number, number>, from: number, to: number): Promise<void> {
+  const odd = [...chainOuts].filter(([h, n]) => h >= from && h <= to && (feedOuts.get(h) ?? 0) > n).map(([h]) => h);
+  if (!odd.length || odd.length > LEGACY_BLOCKS_LIMIT) return;
+  const counts = await Promise.all(odd.map((h) => allOutputs(nodes, h)));
+  odd.forEach((h, i) => chainOuts.set(h, counts[i]));
+}
+
 /** What the feed should hold for one block, built from the real transactions. */
 export async function rebuildBlock(nodes: Nodes, height: number): Promise<{ txs: number; body: Uint8Array }> {
   return withNodes(nodes, async (node) => {

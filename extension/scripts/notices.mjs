@@ -18,6 +18,7 @@ add('Monero (wallet2), https://github.com/monero-project/monero', read(path.join
 add('curve25519-dalek (inside the block scanner), https://github.com/dalek-cryptography/curve25519-dalek', read(path.join(here, 'scan-wasm/vendor/curve25519-dalek/LICENSE')));
 add('Phosphor Icons, https://phosphoricons.com', read(path.join(here, 'licenses/phosphor-icons.txt')));
 add('Geist and Geist Mono fonts, https://vercel.com/font', read(path.join(here, '../brand/fonts/geist/LICENSE.txt')));
+add('Cabinet Grotesk and Switzer fonts, https://www.fontshare.com', 'Designed by the Indian Type Foundry and published on Fontshare, free for personal and commercial use under the ITF Free Font License (https://www.fontshare.com/licenses/itf-ffl).');
 
 // Every npm package that ships in a build (production dependencies, including their own dependencies).
 const tree = JSON.parse(execSync('npm ls --omit=dev --all --json', { cwd: here, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));

@@ -26,6 +26,12 @@ jobs:
           npm ci
           npm run build:phone
 
+      - name: Use the newest Xcode (Tor.framework needs Xcode 27)
+        run: |
+          ls -d /Applications/Xcode*.app
+          NEWEST=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$NEWEST"
+
       - name: Make the Xcode project
         run: |
           xcodebuild -version
@@ -41,6 +47,7 @@ jobs:
             SYMROOT="$PWD/build" build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
           test -d build/Release-iphoneos/Walnero.app
           test -f build/Release-iphoneos/Walnero.app/web/index.html
+          test -f build/Release-iphoneos/Walnero.app/PrivacyInfo.xcprivacy
           /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" -c "Print :CFBundleShortVersionString" build/Release-iphoneos/Walnero.app/Info.plist
 
       - name: Package the .ipa
@@ -77,6 +84,12 @@ jobs:
         run: |
           npm ci
           npm run build:phone
+
+      - name: Use the newest Xcode (Tor.framework needs Xcode 27)
+        run: |
+          ls -d /Applications/Xcode*.app
+          NEWEST=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$NEWEST"
 
       - name: Make the Xcode project
         run: |

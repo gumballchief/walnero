@@ -6,8 +6,8 @@ export const SERVERS: Record<NetworkName, { nodes: string[]; feed: string }> = {
   // Monero's free test network.
   stagenet: {
     nodes: ['http://node.monerodevs.org:38089', 'http://node2.monerodevs.org:38089', 'http://node3.monerodevs.org:38089', 'https://stagenet.xmr.kernal.eu:38089'],
-    // The scan feed. During development it runs locally (feed/src/feed.mjs).
-    feed: 'http://127.0.0.1:8787',
+    // The scan feed, on Walnero's own server (HTTPS, no access logs).
+    feed: 'https://stagenet-feed.walnero.org',
   },
   // Real Monero. Public servers only, HTTPS only, each run by someone different, so no one of them is the whole story. All of
   // them answered every call the wallet and its feed checks make on 2026-11-07 (picked from monero.fail's list).
@@ -28,8 +28,8 @@ export const SERVERS: Record<NetworkName, { nodes: string[]; feed: string }> = {
       'https://node2.monerodevs.org:18089',
       'https://node3.monerodevs.org:18089',
     ],
-    // Local feed for development. A public release must point at a hosted feed (check-release.mjs refuses this one).
-    feed: 'http://127.0.0.1:8797',
+    // The scan feed, on Walnero's own server (HTTPS, no access logs).
+    feed: 'https://feed.walnero.org',
   },
 };
 

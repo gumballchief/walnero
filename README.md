@@ -1,6 +1,7 @@
 # Walnero
 
-A Monero wallet that opens in seconds. A Chrome extension and an iPhone app, built on Monero's own wallet code.
+A Monero wallet that opens in seconds. A Chrome extension, an iPhone app and an Android app, built on Monero's own wallet
+code.
 
 **Website:** [walnero.org](https://walnero.org)
 
@@ -9,15 +10,21 @@ pay within seconds, without ever sending your keys anywhere.
 
 ## Status
 
-Early and in active development. It works on real Monero, but there is no store release yet: the hosted feed server
-isn't live, so builds point at a feed you run yourself, and `check-release.mjs` refuses to pass a release until that
-changes. Use small amounts.
+Early and in active development. It works on real Monero and the iPhone app is in beta on TestFlight, but there is no
+store release yet. The hosted fast-open feed runs at `feed.walnero.org`. Use small amounts.
 
 ## What it does
 
 - Opens in seconds, even after weeks closed (see "How fast open works")
 - Your keys and recovery words never leave your device
-- Face ID on iPhone, auto-lock, tap the balance to hide it
+- Several wallets side by side; restore from 25 Monero words, a 12-word phrase or 16-word Polyseed, or import view-only
+  from keys
+- Bitcoin, Ethereum, Solana and Litecoin from the same recovery phrase
+- Face ID on iPhone, fingerprint on Android, auto-lock, tap the balance to hide it
+- Connect through Tor on iPhone
+- Connect to sites with Ethereum and Solana in the extension, with plain-English previews and warnings before you sign
+- A warning when an address looks like one you've used but isn't
+- In 11 languages
 - Send to saved names like `@kestrel` instead of pasting long addresses
 - A fresh receive address every time
 - A live price chart and every payment's full details, with an optional block explorer link
@@ -43,7 +50,8 @@ The design notes and measurements are in `feed/RESEARCH.md`.
 |---|---|
 | `extension/` | The wallet: React UI, the wallet engine (offscreen document), the scanner, tests. Also builds the iPhone app's web bundle |
 | `extension/scan-wasm/` | The block scanner in Rust (vendored `curve25519-dalek`, see its LICENSE) |
-| `ios/` | The iPhone app: a SwiftUI shell around the wallet, Face ID and Keychain, native storage |
+| `ios/` | The iPhone app: a SwiftUI shell around the wallet, Face ID and Keychain, native storage, Tor |
+| `android/` | The Android app: a Kotlin shell around the same wallet, fingerprint unlock, hardware keystore, native storage |
 | `feed/` | The fast-open feed server and its benchmarks |
 | `server/` | The swap price API |
 | `site/` | The website |
@@ -67,6 +75,9 @@ Load the output folder in `chrome://extensions` with Developer mode on.
 **iPhone app:** `npm run build:phone` in `extension/` writes the web bundle to `ios/web`, then generate the Xcode
 project with [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`cd ios && xcodegen generate`) and build. The GitHub
 Actions workflow in `.github/workflows/ios.yml` does all of this on a cloud Mac and runs the simulator test.
+
+**Android app:** `npm run build:android` in `extension/` writes the web bundle into the app's assets, then build with
+Gradle 8.11 and Java 17 (`cd android && gradle assembleDebug`).
 
 **Feed:** `node feed/src/feed.mjs --node <monero node url> --days 31 --port 8787 --out feed/data/stagenet`.
 Set `WALNERO_FEED` / `WALNERO_FEED_TEST` when building to point the app at it.

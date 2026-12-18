@@ -87,9 +87,9 @@ Fetching only real hits would show a server exactly which blocks matter to you. 
 - **FCMP++/Carrot** changes view tags, around April 2027. The feed's version byte is there for this.
 
 
-# Stage 2.2 to 2.4: what got built, with the bar set at "instant, not close to it"
+# Stage 2.2 to 2.4: what got built, after he set the bar at "instant, not close to it"
 
-Written 2026-11-04. The benchmark: Phantom takes about a minute after a month closed, and that wait is what Walnero has to beat. So "a month closed" is the test.
+Written 2026-11-04. His words: Phantom takes about a minute after a month closed, and that's what he hates. So "a month closed" is the test.
 
 ## What opening means now
 
@@ -151,7 +151,7 @@ One run in about ten took 2 s to the unlock screen, before the marks were added,
 - **A month with Chrome fully closed on mainnet** still shows the old balance for the seconds the scan takes, labelled "Checking". It doesn't pretend.
 - **The first-ever open of a wallet** shows "Setting up", with Send off until it finishes (155 s on the test network). It walks the chain's block list once (about a minute on mainnet). Only the first time. A newer engine build with newer checkpoints should cut it.
 - **Building a payment** took 5 to 8.5 s on public test servers. Not part of opening, but it's the next wait someone will feel.
-- **Not tried in branded Chrome yet.** All of this ran in Playwright's Chromium, because branded Chrome refuses to load a test extension from the command line.
+- **Not tried in his own Chrome yet.** All of this ran in Playwright's Chromium, because branded Chrome refuses to load a test extension from the command line.
 - **The feed runs locally for now.** It needs a hosted home.
 
 ## A feed that lies

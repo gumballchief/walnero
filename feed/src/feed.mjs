@@ -71,20 +71,92 @@ const bodyOf = (entries, height) => {
 };
 
 const blocks = new Map(); // height -> { txs, bytes }
-function readLog() {
-  if (!fs.existsSync(LOG)) return;
-  const log = fs.readFileSync(LOG);
-  let at = 0;
-  while (at + 12 <= log.length) {
-    const height = log.readUInt32LE(at);
-    const txs = log.readUInt32LE(at + 4);
-    const size = log.readUInt32LE(at + 8);
-    if (at + 12 + size > log.length) break;
-    blocks.set(height, { txs, bytes: log.subarray(at + 12, at + 12 + size) });
-    at += 12 + size;
+const MAX_RECORD = 64 * 1024 * 1024; // far above any real block; anything bigger means the log is damaged from there on
+const MAX_HEIGHT = 100_000_000;
+const record = (height, body) => {
+  const head = Buffer.alloc(12);
+  head.writeUInt32LE(height, 0);
+  head.writeUInt32LE(body.txs, 4);
+  head.writeUInt32LE(body.bytes.length, 8);
+  return Buffer.concat([head, body.bytes]); // one write per block, so a crash can only cut the last record short
+};
+
+// Reads the log a record at a time (it can be bigger than Node will read in one go), keeping only blocks at or above
+// minHeight. Stops at the first record that can't be real, such as the tail of a write cut short by a crash.
+function readLog(minHeight) {
+  if (!fs.existsSync(LOG)) return { dropped: 0, damaged: false };
+  const fd = fs.openSync(LOG, 'r');
+  const size = fs.fstatSync(fd).size;
+  const head = Buffer.alloc(12);
+  let at = 0, dropped = 0, damaged = false;
+  while (at < size) {
+    if (at + 12 > size) { damaged = true; break; }
+    fs.readSync(fd, head, 0, 12, at);
+    const height = head.readUInt32LE(0), txs = head.readUInt32LE(4), len = head.readUInt32LE(8);
+    if (len > MAX_RECORD || height > MAX_HEIGHT || at + 12 + len > size) { damaged = true; break; }
+    if (height >= minHeight) {
+      const bytes = Buffer.alloc(len);
+      fs.readSync(fd, bytes, 0, len, at + 12);
+      blocks.set(height, { txs, bytes });
+    } else dropped++;
+    at += 12 + len;
   }
+  fs.closeSync(fd);
+  return { dropped, damaged };
+}
+
+// Writes the log again with only the blocks still kept, oldest first, and swaps it in whole.
+function rewriteLog() {
+  const tmp = `${LOG}.tmp`;
+  const fd = fs.openSync(tmp, 'w');
+  for (const height of [...blocks.keys()].sort((a, b) => a - b)) fs.writeSync(fd, record(height, blocks.get(height)));
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  fs.renameSync(tmp, LOG);
 }
 const logStream = () => fs.createWriteStream(LOG, { flags: 'a' });
+const keptBytes = () => { let n = 0; for (const b of blocks.values()) n += 12 + b.bytes.length; return n; };
+
+// Drops blocks below the window from memory, compacts the log once it holds much more than that, and deletes feed
+// files no wallet will ask for any more (kept a day past the window, so a wallet halfway through a walk still finds them).
+function prune(from, tip) {
+  for (const height of blocks.keys()) if (height < from) blocks.delete(height);
+  if (fs.existsSync(LOG) && fs.statSync(LOG).size > 2 * keptBytes() + 64 * 1024 * 1024) {
+    rewriteLog();
+    console.log(`feed: log compacted to ${blocks.size} blocks`);
+  }
+  const keepFrom = { d: from - DAY, h: tip - 3 * DAY, b: tip - DAY };
+  let removed = 0;
+  for (const name of fs.readdirSync(OUT)) {
+    const m = /^([dhb])-(\d+)\.bin$/.exec(name);
+    if (m && (Number(m[2]) < keepFrom[m[1]] || Number(m[2]) > tip)) { fs.unlinkSync(path.join(OUT, name)); removed++; }
+  }
+  if (removed) console.log(`feed: removed ${removed} old files`);
+}
+
+// The chain tip, agreed by at least two servers. A server that is still syncing, or one that lies, can't move the feed
+// on its own, and the tip never goes backwards by more than a short reorganisation.
+const TIP_AGREE = 10;
+let lastTip = 0;
+async function chainTip() {
+  const ask = NODES.length <= 5 ? NODES : Array.from({ length: 5 }, () => NODES[turn++ % NODES.length]);
+  const answers = (await Promise.all(ask.map(async (node) => {
+    try {
+      const res = await fetch(`${node}/json_rpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: '0', method: 'get_info' }), signal: AbortSignal.timeout(10000) });
+      const info = (await res.json()).result;
+      if (!info || info.synchronized === false || info.busy_syncing) return null;
+      if (info.target_height && info.target_height > info.height + 2) return null;
+      return info;
+    } catch { return null; }
+  }))).filter(Boolean).sort((a, b) => b.height - a.height);
+  let info = NODES.length === 1 ? answers[0] : null;
+  for (let i = 0; i + 1 < answers.length && !info; i++) if (answers[i].height - answers[i + 1].height <= TIP_AGREE) info = answers[i + 1];
+  if (!info) throw new Error(`no two servers agree on the chain tip (${answers.map((a) => a.height).join(', ') || 'no answers'})`);
+  const networkTip = info.height - 1;
+  if (networkTip < lastTip - TIP_AGREE) throw new Error(`tip ${networkTip} is behind the last one ${lastTip}, ignored`);
+  lastTip = Math.max(lastTip, networkTip);
+  return { info, networkTip, tip: networkTip - KEEP_BEHIND };
+}
 
 function chunkBytes(start, count) {
   const parts = [];
@@ -130,11 +202,11 @@ function writeFiles(from, tip) {
   return written;
 }
 
-async function update() {
-  const info = await rpc('get_info');
-  const networkTip = info.height - 1;
-  const tip = networkTip - KEEP_BEHIND;
-  const from = FROM ?? Math.max(0, tip - DAYS * BLOCKS_PER_DAY);
+const windowStart = (tip) => FROM ?? Math.max(0, tip - Math.round(DAYS * BLOCKS_PER_DAY));
+
+async function update(known) {
+  const { info, networkTip, tip } = known ?? await chainTip();
+  const from = windowStart(tip);
   const missing = [];
   for (let h = from; h <= tip; h++) if (!blocks.has(h)) missing.push(h);
   if (missing.length) {
@@ -148,12 +220,7 @@ async function update() {
           const { entries } = await fetchBlock(height);
           const body = bodyOf(entries, height);
           blocks.set(height, body);
-          const head = Buffer.alloc(12);
-          head.writeUInt32LE(height, 0);
-          head.writeUInt32LE(body.txs, 4);
-          head.writeUInt32LE(body.bytes.length, 8);
-          log.write(head);
-          log.write(Buffer.from(body.bytes));
+          log.write(record(height, body));
         } catch (error) { failed = error; }
         done++;
         if (done % 500 === 0 || done === missing.length) console.log(`blocks ${done}/${missing.length}, ${(done / ((Date.now() - started) / 1000)).toFixed(0)}/s`);
@@ -167,12 +234,19 @@ async function update() {
   // A manifest lands last, so a wallet never sees a tip whose files don't exist yet.
   const firstFile = Math.ceil(from / DAY) * DAY;
   atomicWrite('manifest.json', JSON.stringify({ version: 1, network: info.stagenet ? 'stagenet' : info.testnet ? 'testnet' : 'mainnet', from: firstFile, tip, networkTip, sizes: { day: DAY, hour: HOUR } }));
+  prune(from, tip);
   return { from, tip, written };
 }
 
-readLog();
+// The tip comes first, so the log is read back keeping only blocks the feed still needs.
+const start = await chainTip();
+const { dropped, damaged } = readLog(windowStart(start.tip));
+if (dropped || damaged) {
+  rewriteLog();
+  console.log(`feed: log rewritten, ${dropped} old blocks dropped${damaged ? ', damaged tail cut off' : ''}`);
+}
 console.log(`feed: ${blocks.size} blocks cached, node ${NODE}, keeping ${DAYS} days in ${OUT}`);
-const first = await update();
+const first = await update(start);
 console.log(`feed: ready through block ${first.tip}, ${first.written} new files`);
 if (ONCE) process.exit(0);
 
@@ -186,4 +260,10 @@ http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 }).listen(PORT, '127.0.0.1', () => console.log(`feed: serving on http://127.0.0.1:${PORT}`));
 
-setInterval(() => { update().catch((error) => console.warn('update failed, will retry:', error.message)); }, 30000);
+// One update at a time: a slow catch-up must never overlap the next one, or both would fetch and log the same blocks.
+let busy = false;
+setInterval(() => {
+  if (busy) return;
+  busy = true;
+  update().catch((error) => console.warn('update failed, will retry:', error.message)).finally(() => { busy = false; });
+}, 30000);

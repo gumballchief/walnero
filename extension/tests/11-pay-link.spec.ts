@@ -77,8 +77,9 @@ test('pays a checkout page only after a real click, a review and a slide', async
 
     await expect(wallet.getByTestId('pay-domain')).toHaveText('127.0.0.1', { timeout: 20_000 });
     await expect(wallet.getByTestId('pay-note')).toHaveText('Order 1042');
-    await expect(wallet.getByTestId('send-amount')).toHaveValue('0.0001');
-    await expect(wallet.getByTestId('send-amount')).toBeDisabled();
+    // The link's amount is fixed: Send opens on its second step, with the amount in the title and no amount field to change.
+    await expect(wallet.locator('.head span')).toHaveText('Send 0.0001 XMR');
+    await expect(wallet.getByTestId('send-amount')).toHaveCount(0);
     await expect(wallet.getByTestId('send-address')).toHaveValue(second.address);
     await expect(wallet.getByTestId('send-address')).toBeDisabled();
     await wallet.waitForTimeout(400);

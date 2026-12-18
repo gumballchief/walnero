@@ -7,7 +7,7 @@ input, textarea { -webkit-user-select: text; user-select: text; }
 .testnet { top: calc(22px + env(safe-area-inset-top)); }
 /* Sent floods the whole display in the brand colour, edge to edge. */
 .screen.sent { top: 0; bottom: 0; padding-top: calc(18px + env(safe-area-inset-top)); padding-bottom: env(safe-area-inset-bottom); }
-.paste { height: 40px; padding: 0 15px; border-radius: 13px; background: #1A1A1A; color: var(--mid); font-size: 15px; }
+.paste { height: 40px; padding: 0 15px; border-radius: 13px; background: #141926; color: var(--mid); font-size: 15px; }
 /* With the test-network banner across the top, every screen starts below it. */
 body.testmode .screen { top: calc(env(safe-area-inset-top) + 34px); }
 body.testmode .screen.sent { top: 0; padding-top: calc(52px + env(safe-area-inset-top)); }

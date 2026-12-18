@@ -2,7 +2,7 @@ import LocalAuthentication
 import Security
 import WebKit
 
-/// Tells the app whether to hide the wallet behind a black cover (app switcher, background). The Face ID prompt also makes the
+/// Tells the app whether to hide the wallet behind its cover, the opening screen (app switcher, background). The Face ID prompt also makes the
 /// app inactive, so Secure sets `authenticating` while that prompt is up and the cover stays off. Only touched on the main thread.
 final class PrivacyCover: ObservableObject {
     static let shared = PrivacyCover()

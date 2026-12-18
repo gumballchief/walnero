@@ -15,7 +15,7 @@ const testBuild = mode === 'test' || mode === 'mainnet-test';
 export default defineConfig({
   srcDir: 'src',
   // The speed test page never goes in a release.
-  filterEntrypoints: testBuild ? undefined : ['background', 'popup', 'offscreen', 'pay'],
+  filterEntrypoints: testBuild ? undefined : ['background', 'popup', 'offscreen', 'pay', 'inpage', 'dappbridge'],
   modules: ['@wxt-dev/module-react'],
   // monero-ts carries Node-only code paths it never takes in a browser, so those imports resolve to nothing here.
   vite: () => ({
@@ -33,7 +33,7 @@ export default defineConfig({
   manifest: {
     name: 'Walnero',
     description: 'Monero in seconds.',
-    permissions: ['offscreen', 'unlimitedStorage', 'clipboardWrite', 'alarms'],
+    permissions: ['offscreen', 'unlimitedStorage', 'clipboardWrite', 'alarms', 'notifications'],
     host_permissions: hosts,
     // Asked for one site at a time, only when someone adds their own node in Settings, Network, Node.
     optional_host_permissions: ['https://*/*', 'http://*/*'],

@@ -31,6 +31,7 @@ try {
   await page.goto('http://localhost:4591/index.html');
   await page.getByTestId('create').click();
   await page.getByTestId('password').fill('node-test-pass-1');
+  await page.getByTestId('password-next').click();
   await page.getByTestId('password2').fill('node-test-pass-1');
   await page.getByTestId('password-go').click();
   await page.getByTestId('seed').waitFor({ timeout: 120000 });

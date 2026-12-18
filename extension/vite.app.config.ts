@@ -1,5 +1,5 @@
 // Builds the wallet for the iPhone app: npm run build:phone -> .output/phone-web, which the iOS project bundles.
-// WALNERO_FEED / WALNERO_FEED_TEST set the real-Monero and test-network feed addresses (for a development build, point them at a local feed through a tunnel).
+// WALNERO_FEED / WALNERO_FEED_TEST override the real-Monero and test-network feed addresses (default: Walnero's own server).
 import path from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
@@ -17,7 +17,7 @@ export default defineConfig({
     'import.meta.env.VITE_PHONE': JSON.stringify('1'),
     'import.meta.env.VITE_FEED_MAINNET': JSON.stringify(process.env.WALNERO_FEED ?? ''),
     'import.meta.env.VITE_FEED_STAGENET': JSON.stringify(process.env.WALNERO_FEED_TEST ?? ''),
-    'import.meta.env.VITE_VERSION': JSON.stringify(process.env.WALNERO_VERSION ?? '0.8.0'),
+    'import.meta.env.VITE_VERSION': JSON.stringify(process.env.WALNERO_VERSION ?? '0.19.2'),
   },
   resolve: {
     alias: [

@@ -18,6 +18,11 @@ struct WalletView: UIViewRepresentable {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
 
         let web = WKWebView(frame: .zero, configuration: config)
+        // Built-in Tor: started before the page makes any connection, so nothing goes out around it.
+        if TorService.wanted && TorService.supported {
+            TorService.shared.start()
+            TorService.apply(to: web, on: true)
+        }
         web.isOpaque = false
         web.backgroundColor = .black
         web.scrollView.backgroundColor = .black
@@ -68,6 +73,8 @@ final class BundleFiles: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         let path = url.path.isEmpty || url.path == "/" ? "index.html" : String(url.path.dropFirst())
+        // The fast-open feed: kept on this iPhone and downloaded ahead of time (FeedCache).
+        if path.hasPrefix("feed/") { FeedCache.shared.start(task, path: path); return }
         let file = root.appendingPathComponent(path).standardizedFileURL
         guard file.path.hasPrefix(root.path + "/"), let data = try? Data(contentsOf: file) else {
             task.didReceive(HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!)
@@ -84,7 +91,7 @@ final class BundleFiles: NSObject, WKURLSchemeHandler {
         task.didFinish()
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { FeedCache.shared.stop(task) }
 }
 
 /// The wallet's saved data: the vault, the wallet file, the last balance, saved names. All of it arrives already encrypted

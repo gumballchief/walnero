@@ -1,4 +1,9 @@
 name: Walnero
+# Built-in Tor: the Tor Project's tor, packaged for iOS by iCepa (MIT).
+packages:
+  TorFramework:
+    url: https://github.com/iCepa/Tor.framework
+    exactVersion: 409.17.1
 options:
   deploymentTarget:
     iOS: "16.4"
@@ -7,6 +12,9 @@ targets:
   Walnero:
     type: application
     platform: iOS
+    dependencies:
+      - package: TorFramework
+        product: CTor
     sources:
       - Walnero
       # The wallet itself, built from the extension's code: npm run build:phone, then copied here.
@@ -17,8 +25,12 @@ targets:
       properties:
         CFBundleDisplayName: $(WALNERO_DISPLAY_NAME)
         NSFaceIDUsageDescription: Walnero uses Face ID to unlock your wallet instead of your password.
-        CFBundleShortVersionString: "0.8.0"
-        CFBundleVersion: "8"
+        NSCameraUsageDescription: Walnero uses the camera only to scan payment QR codes. Nothing is recorded.
+        # Background catch-up (FeedCache): iOS wakes Walnero now and then to download the newest feed files.
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [org.walnero.feed-refresh]
+        CFBundleShortVersionString: "0.19.2"
+        CFBundleVersion: "19"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

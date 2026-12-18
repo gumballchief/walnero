@@ -58,8 +58,11 @@ try {
   await page.goto('http://localhost:4596/index.html');
   await page.getByTestId('restore').click();
   await page.getByTestId('restore-seed').fill(wallet.seed);
-  await page.getByTestId('restore-password').fill('fee-test-password');
   await page.getByTestId('restore-height').fill(BEFORE_FAUCET);
+  await page.getByTestId('restore-next').click();
+  await page.getByTestId('password').fill('fee-test-password');
+  await page.getByTestId('password-next').click();
+  await page.getByTestId('password2').fill('fee-test-password');
   await page.getByTestId('restore-go').click();
   check(await waitSynced(), 'stagenet test wallet reaches Up to date');
   const balance = (await page.getByTestId('balance').innerText().catch(() => '')).replace(/[^0-9.]/g, '');

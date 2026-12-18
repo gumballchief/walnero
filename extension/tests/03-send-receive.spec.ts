@@ -12,8 +12,11 @@ test('receive shows a scannable address; send refuses bad input', async ({ popup
   const info = await (await fetch(`${NODE}/get_info`)).json();
   await popup.getByTestId('restore').click();
   await popup.getByTestId('restore-seed').fill(fixture.seed);
-  await popup.getByTestId('restore-password').fill('test-network-password');
   await popup.getByTestId('restore-height').fill(String(info.height - 10));
+  await popup.getByTestId('restore-next').click();
+  await popup.getByTestId('password').fill('test-network-password');
+  await popup.getByTestId('password-next').click();
+  await popup.getByTestId('password2').fill('test-network-password');
   await popup.getByTestId('restore-go').click();
   await expect(popup.getByTestId('balance')).toBeVisible({ timeout: 90_000 });
 

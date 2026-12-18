@@ -1,4 +1,5 @@
 // How the screens talk to the wallet engine. Starts the offscreen document the first time it's needed.
+import { t } from '@/i18n';
 import { kvGet } from '@/wallet/vault';
 import { readPayRequest, type PayRequest } from '@/wallet/pay-link';
 
@@ -36,8 +37,15 @@ export async function call<T = any>(method: string, params?: unknown): Promise<T
   await ensureEngine();
   const reply = await send({ target: 'wallet', method, params });
   if (!reply) throw new Error('The wallet engine did not answer');
-  if (!reply.ok) throw new Error(reply.error);
+  // The engine speaks English; its messages are shown in the chosen language.
+  if (!reply.ok) throw new Error(t(reply.error));
   return reply.result as T;
+}
+
+/** For the background page: the engine's answer as it is, error code included (websites need the code, in English). */
+export async function ask(method: string, params?: unknown): Promise<{ ok: boolean; result?: unknown; error?: string; code?: number }> {
+  await ensureEngine();
+  return (await send({ target: 'wallet', method, params })) ?? { ok: false, error: 'The wallet engine did not answer' };
 }
 
 // The wallet is locked but someone just clicked it, so do the slow parts now, before the password is even typed.
